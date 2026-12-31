@@ -212,7 +212,7 @@ fn opening_event(model: String) -> value.Value {
 fn begun() -> reply.Reply {
   let assert reply.More(reply:, ..) =
     reply.step(
-      reply.start("claude-opus-5-6"),
+      reply.start("claude-opus-5-6", ["code_mode"]),
       "message_start",
       opening_event("claude-opus-5-6-20261101"),
     )
@@ -236,7 +236,7 @@ fn stopped(from: reply.Reply, reason: String) -> reply.End {
 pub fn a_reply_from_another_model_is_refused_test() {
   let assert reply.Broken(_) =
     reply.step(
-      reply.start("claude-opus-5-6"),
+      reply.start("claude-opus-5-6", ["code_mode"]),
       "message_start",
       opening_event("claude-haiku-5-5"),
     )
@@ -249,23 +249,33 @@ pub fn a_second_start_breaks_the_reply_test() {
     as "forwarded words can't be taken back"
 }
 
-pub fn a_tool_gets_back_the_name_loom_gave_it_test() {
-  let assert reply.More(reply: next, lines:) =
+fn called(name: String) -> #(reply.Reply, String) {
+  let block =
+    event([
+      #("type", value.Text("tool_use")),
+      #("id", value.Text("a")),
+      #("name", value.Text(name)),
+    ])
+  let assert reply.More(reply:, lines:) =
     reply.step(
       begun(),
       "content_block_start",
-      event([
-        #(
-          "content_block",
-          event([
-            #("type", value.Text("tool_use")),
-            #("id", value.Text("a")),
-            #("name", value.Text("mcp__loom__code_mode")),
-          ]),
-        ),
-      ]),
+      event([#("content_block", block)]),
     )
     as "a tool call goes on"
+  #(reply, lines)
+}
+
+pub fn an_agent_that_calls_a_missing_tool_is_not_used_again_test() {
+  // The agent answers these itself and goes on, so waiting would leave it one
+  // reply ahead of Loom.
+  assert stopped(called("mcp__loom__no_such_tool").0, "tool_use")
+    == reply.CutShort
+  assert stopped(called("code_mode").0, "tool_use") == reply.CutShort
+}
+
+pub fn a_tool_gets_back_the_name_loom_gave_it_test() {
+  let #(next, lines) = called("mcp__loom__code_mode")
   assert string.contains(lines, "\"code_mode\"")
   assert !string.contains(lines, "mcp__")
   assert stopped(next, "tool_use") == reply.Waiting(calls: ["a"])
@@ -290,7 +300,8 @@ fn fixture() -> launch.Launch {
       max_output_tokens: 8000,
     ),
     system: Some("Be Loom."),
-    max_output_tokens: Some(8000),
+    max_output_tokens: 8000,
+    tools: ["code_mode"],
     home: "/h",
     tools_url: "http://127.0.0.1:1/mcp",
     tools_token: "tools-secret",

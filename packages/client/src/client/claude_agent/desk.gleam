@@ -515,22 +515,25 @@ fn open(
   }
 
   let desk = state.self
-  use started <- result.map(
-    session.start(
-      launch.Launch(
-        command: order.launch.command,
-        credential: order.launch.token,
-        target: order.target,
-        system: order.request.system,
-        max_output_tokens: order.request.max_output_tokens,
-        home:,
-        tools_url: option.unwrap(state.tools, ""),
-        tools_token: token,
+  use started <- result.map(session.start(
+    launch.Launch(
+      command: order.launch.command,
+      credential: order.launch.token,
+      target: order.target,
+      system: order.request.system,
+      tools: list.map(order.request.tools, fn(tool) { tool.name }),
+      // The agent's own default is far above what an entry may allow.
+      max_output_tokens: option.unwrap(
+        order.request.max_output_tokens,
+        order.target.max_output_tokens,
       ),
-      lifetime,
-      fn(calls, text) { process.send(desk, Rested(token, calls, text)) },
+      home:,
+      tools_url: option.unwrap(state.tools, ""),
+      tools_token: token,
     ),
-  )
+    lifetime,
+    fn(calls, text) { process.send(desk, Rested(token, calls, text)) },
+  ))
 
   let held = Held(agent: started.data, pid: started.pid)
   let _watch = process.monitor(started.pid)

@@ -70,7 +70,9 @@ pub opaque type Reply {
   Reply(
     model: String,
     text: String,
+    tools: List(String),
     calls: List(String),
+    strays: List(String),
     stop: Option(String),
     opened: Opened,
   )
@@ -118,15 +120,25 @@ pub fn read(method: String, params: Option(Value)) -> Event {
   }
 }
 
-/// A reply not yet begun, from the model that was asked.
+/// A reply not yet begun, from the model that was asked. `tools` holds the
+/// names Loom offers it.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// assert reply.opened(reply.start("claude-opus-5-6")) == reply.NotOpened
+/// assert reply.opened(reply.start("claude-opus-5-6", ["bash"]))
+///   == reply.NotOpened
 /// ```
-pub fn start(model: String) -> Reply {
-  Reply(model: base(model), text: "", calls: [], stop: None, opened: NotOpened)
+pub fn start(model: String, tools: List(String)) -> Reply {
+  Reply(
+    model: base(model),
+    tools:,
+    text: "",
+    calls: [],
+    strays: [],
+    stop: None,
+    opened: NotOpened,
+  )
 }
 
 /// Whether the model has started answering. A failure before this point can be
@@ -146,7 +158,7 @@ pub fn opened(reply: Reply) -> Opened {
 /// ## Examples
 ///
 /// ```gleam
-/// assert reply.words(reply.start("claude-opus-5-6")) == ""
+/// assert reply.words(reply.start("claude-opus-5-6", [])) == ""
 /// ```
 pub fn words(reply: Reply) -> String {
   reply.text
@@ -218,8 +230,17 @@ fn block(reply: Reply, event: Value) -> Step {
       let renamed =
         dict.insert(fields, "name", value.Text(local_name(name)))
         |> value.Object
+
+      // A name that isn't one of Loom's never reaches the tool server.
+      let strays = case
+        list.any(reply.tools, fn(tool) { agent_name(tool) == name })
+      {
+        True -> reply.strays
+        False -> [id, ..reply.strays]
+      }
+
       More(
-        Reply(..reply, calls: list.append(reply.calls, [id])),
+        Reply(..reply, calls: list.append(reply.calls, [id]), strays:),
         line(kind, put(event, "content_block", renamed)),
       )
     }
@@ -228,12 +249,14 @@ fn block(reply: Reply, event: Value) -> Step {
 }
 
 /// Reads the ending from the reason and the calls together. A reason that
-/// doesn't fit the calls is treated as a reply cut short.
+/// doesn't fit the calls is treated as a reply cut short, and so is a call to a
+/// tool that doesn't exist: the agent answers that one itself and asks the model
+/// again, while Loom is still telling the model the same thing.
 fn end(reply: Reply) -> End {
-  case reply.stop, reply.calls {
-    Some("tool_use"), [_, ..] -> Waiting(calls: reply.calls)
-    Some("end_turn"), [] | Some("stop_sequence"), [] -> Finished
-    _, _ -> CutShort
+  case reply.stop, reply.calls, reply.strays {
+    Some("tool_use"), [_, ..], [] -> Waiting(calls: reply.calls)
+    Some("end_turn"), [], _ | Some("stop_sequence"), [], _ -> Finished
+    _, _, _ -> CutShort
   }
 }
 
@@ -245,13 +268,18 @@ fn end(reply: Reply) -> End {
 /// assert reply.local_name("mcp__loom__code_mode") == "code_mode"
 /// ```
 pub fn local_name(name: String) -> String {
-  let prefix = "mcp__" <> server_name <> "__"
+  let prefix = agent_name("")
 
   // A name without the prefix isn't one of Loom's, and is left as it is.
   case string.starts_with(name, prefix) {
     True -> string.drop_start(name, string.length(prefix))
     False -> name
   }
+}
+
+/// The name the agent uses for one of Loom's tools.
+fn agent_name(tool: String) -> String {
+  "mcp__" <> server_name <> "__" <> tool
 }
 
 /// A model's name without the note on its context length that Claude Code

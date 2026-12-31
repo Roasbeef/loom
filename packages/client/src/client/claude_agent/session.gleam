@@ -47,10 +47,12 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import gleam_acp/client as acp
 import gleam_acp/jsonrpc
 import gleam_acp/protocol
 import gleam_acp/transport
+import gleam_acp/value.{type Value}
 import provider/http
 import simplifile
 import weft
@@ -354,7 +356,7 @@ fn take(state: State, turn: Turn, asker: Asker) -> State {
     Answering(
       asker:,
       watch:,
-      reply: reply.start(state.launch.target.model_id),
+      reply: reply.start(state.launch.target.model_id, state.launch.tools),
       closing: None,
     )
   let state = State(..state, answering: Some(answering), trouble: None)
@@ -677,13 +679,28 @@ fn trouble_words(state: State, otherwise: String) -> String {
 /// A protocol failure in words an operator can act on.
 fn describe(error: acp.CallError) -> String {
   case error {
-    acp.Rejected(error:) -> "the Claude agent refused: " <> error.message
+    acp.Rejected(error:) ->
+      "the Claude agent refused: " <> error.message <> details(error.data)
     acp.BadResponse(reason:) ->
       "the Claude agent answered in a form Loom can't read: " <> reason
     acp.TimedOut -> "the Claude agent did not answer in time"
     acp.AgentExited(status:) ->
       "the Claude agent exited with status " <> int.to_string(status)
     acp.NotRunning | acp.WriteFailed -> "the Claude agent is not running"
+  }
+}
+
+/// What the agent says beside a refusal. Its message alone is often only
+/// "Internal error", which nobody can act on.
+fn details(data: Option(Value)) -> String {
+  // Any other shape is left out rather than printed raw.
+  case data {
+    Some(value.Object(fields:)) ->
+      case dict.get(fields, "details") {
+        Ok(value.Text(text)) -> ": " <> string.slice(text, 0, 500)
+        Ok(_) | Error(Nil) -> ""
+      }
+    Some(_) | None -> ""
   }
 }
 

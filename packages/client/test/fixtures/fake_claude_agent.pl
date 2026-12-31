@@ -14,7 +14,7 @@ use IO::Select; use IO::Socket::INET; use JSON::PP;
 
 $| = 1;
 my $json = JSON::PP->new->utf8->canonical;
-my ($url, $auth, $system, $n) = ('', '', '', 0);
+my ($url, $auth, $model, $system, $n) = ('', '', '', '', 0);
 my ($pending, $input) = ([], '');
 
 sub out { print $json->encode($_[0]) . "\n"; }
@@ -68,7 +68,7 @@ sub use_tools {
   my ($id) = @_;
   my $listing = body(post({ jsonrpc => '2.0', id => 1, method => 'tools/list' }));
   my $tool = $listing->{result}{tools}[0]{name};
-  begin_reply($ENV{ANTHROPIC_MODEL}); words('Looking.');
+  begin_reply($model); words('Looking.');
   my @calls = ("toolu_${n}_a", "toolu_${n}_b");
   for my $i (0, 1) {
     event('content_block_start', index => $i + 1, content_block => { type => 'tool_use', id => $calls[$i], name => "mcp__loom__$tool", input => {} });
@@ -96,7 +96,7 @@ sub use_tools {
 
   # The first prompt ends, and the person's words are taken in with the answers.
   for my $prompt (@late) { answer($id, { stopReason => 'end_turn' }); $id = $prompt->{id}; $heard .= ', then ' . text($prompt); }
-  begin_reply($ENV{ANTHROPIC_MODEL}); words("heard $heard"); end_reply('end_turn');
+  begin_reply($model); words("heard $heard"); end_reply('end_turn');
   answer($id, { stopReason => 'end_turn' });
 }
 
@@ -111,6 +111,7 @@ while (1) {
     ($url, $auth) = ($server->{url}, $server->{headers}[0]{value});
     $auth =~ s/\$\{(\w+)\}/$ENV{$1}/;
     $system = $message->{params}{_meta}{systemPrompt};
+    $model = $message->{params}{_meta}{claudeCode}{options}{model};
     answer($id, { sessionId => 's' });
   }
   elsif ($method eq 'session/set_mode') { answer($id, {}); }
@@ -120,16 +121,16 @@ while (1) {
       raw({ type => 'assistant', error => 'rate_limit', message => { content => [{ type => 'text', text => 'You have hit your limit' }] } });
       answer($id, { stopReason => 'end_turn' });
     }
-    elsif ($said =~ /VANISH/) { begin_reply($ENV{ANTHROPIC_MODEL}); exit 3; }
+    elsif ($said =~ /VANISH/) { begin_reply($model); exit 3; }
     elsif ($said =~ /IMPOSTOR/) { begin_reply('claude-haiku-5-5'); }
-    elsif ($said =~ /HANG/) { begin_reply($ENV{ANTHROPIC_MODEL}); }
+    elsif ($said =~ /HANG/) { begin_reply($model); }
     elsif ($said =~ /ENVIRONMENT/) {
-      begin_reply($ENV{ANTHROPIC_MODEL}); words(join(' ', sort keys %ENV)); end_reply('end_turn');
+      begin_reply($model); words(join(' ', sort keys %ENV)); end_reply('end_turn');
       answer($id, { stopReason => 'end_turn' });
     }
     elsif ($said =~ /use tools\s*$/) { use_tools($id); }
     else {
-      begin_reply($ENV{ANTHROPIC_MODEL}); words("$$ heard $said"); end_reply('end_turn');
+      begin_reply($model); words("$$ heard $said"); end_reply('end_turn');
       answer($id, { stopReason => 'end_turn' });
     }
   }

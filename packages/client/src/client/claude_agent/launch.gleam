@@ -51,7 +51,9 @@ pub type Launch {
     /// Loom's instructions.
     system: Option(String),
     /// The most tokens one reply may hold.
-    max_output_tokens: Option(Int),
+    max_output_tokens: Int,
+    /// The names of the tools Loom offers.
+    tools: List(String),
     /// An empty private directory, which is the agent's home and its working
     /// directory.
     home: String,
@@ -121,18 +123,12 @@ const scrub =
 /// // list.key_find(launch.environment(launch), "HOME") == Ok(launch.home)
 /// ```
 pub fn environment(launch: Launch) -> List(#(String, String)) {
-  // With no limit given, the agent uses the model's own.
-  let limits = case launch.max_output_tokens {
-    Some(most) -> [#("CLAUDE_CODE_MAX_OUTPUT_TOKENS", int.to_string(most))]
-    None -> []
-  }
-
-  list.append(limits, [
+  [
     #("HOME", launch.home),
     #("TMPDIR", launch.home),
     #(credential_name(launch.credential), launch.credential),
     #(tools_token_name, launch.tools_token),
-    #("ANTHROPIC_MODEL", launch.target.model_id),
+    #("CLAUDE_CODE_MAX_OUTPUT_TOKENS", int.to_string(launch.max_output_tokens)),
 
     // Loom's tools at full size, for as long as a person takes to answer, and
     // as many at once as Claude asks for.
@@ -142,6 +138,10 @@ pub fn environment(launch: Launch) -> List(#(String, String)) {
     #("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", held_call_ms),
     #("CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY", "64"),
 
+    // Every tool is listed from the start. A search over them would hide the
+    // large ones, and code mode first, until Claude thought to look.
+    #("ENABLE_TOOL_SEARCH", "false"),
+
     // Loom decides when to shorten a conversation and what it remembers.
     #("DISABLE_AUTO_COMPACT", "1"),
     #("DISABLE_COMPACT", "1"),
@@ -149,7 +149,7 @@ pub fn environment(launch: Launch) -> List(#(String, String)) {
     #("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     #("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     #("CLAUDE_CODE_THINKING_DISPLAY", "summarized"),
-  ])
+  ]
 }
 
 /// A day, which is longer than the bridge keeps an agent waiting.
@@ -266,6 +266,9 @@ fn options(target: ResolvedModel) -> Value {
 
   value.object(
     list.append(effort, [
+      // Named here rather than in `ANTHROPIC_MODEL`, which the agent checks with
+      // a request of its own before every session.
+      #("model", value.Text(model)),
       #("settingSources", value.Array([])),
       #("strictMcpConfig", value.Boolean(True)),
       #("tools", value.Array([])),
