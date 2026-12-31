@@ -123,7 +123,8 @@ pub fn a_version_this_build_does_not_know_is_refused_test() {
 pub fn the_conversation_is_kept_and_an_older_document_reads_without_it_test() {
   let said = [
     project_conversation.Changed(9, 30, "t-c1", "ended/merged"),
-    project_conversation.Replied(7, 20, "c1", "Nothing is left."),
+    project_conversation.Replied(7, 20, "c1", "Nothing is left.", event.Tells),
+    project_conversation.Replied(8, 20, "c1", "Which one?", event.Asks),
     project_conversation.Wrote(
       6,
       20,
@@ -139,6 +140,12 @@ pub fn the_conversation_is_kept_and_an_older_document_reads_without_it_test() {
     project_retention.Document(..document(WithOwnerPostsApart), said:)
   let text = project_retention.encode(document)
   assert project_retention.decode(text) == Ok(document)
+
+  // A reply from before it was kept whether one asks reads as one that doesn't.
+  let kept = "\"text\":\"Nothing is left.\""
+  let unsaid = string.replace(text, kept <> ",\"asks\":false", kept)
+  assert unsaid != text
+  assert project_retention.decode(unsaid) == Ok(document)
 
   let assert Ok(#(before, _)) = string.split_once(text, ",\"said\":")
   assert project_retention.decode(before <> "}")

@@ -143,6 +143,7 @@ pub fn the_outcomes_and_changes_have_words_test() {
   let words = fn(outcome) { conversation.outcome_words(outcome, Some("t-1")) }
   assert words(conversation.Answered) == None
   assert words(conversation.Stopped) == Some("stopped t-1")
+  assert words(conversation.Asked) == Some("the router asked you about this")
   assert words(conversation.UnknownOutcome("merged")) == Some("merged")
   assert conversation.outcome_words(conversation.Ticketed, None)
     == Some("work on a ticket")

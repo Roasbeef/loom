@@ -402,3 +402,16 @@ otherwise.
 repository, so "no file" above no longer holds. "No transcript" still does. An
 `answer` goes to the owner and is not held; a reply to a person outside the
 project is.
+
+## Addendum: a post the router asked about (2026-12-31)
+
+A post's `outcome` gains the word `asked`. The router is told to leave a message
+it can't place undecided after it asks the sender what is meant, so such a post
+ended as `unrouted` and its owner read that nobody could decide it, above the very
+question. The host now writes `asked` for an undecided post that has a reply with
+the purpose `clarify`. Nothing in the engine changes: the post is still undecided,
+the board still lists it, and it can be requeued.
+
+A client that does not know the word shows it as it is. The snapshot document
+keeps with each reply whether it asks. One written before this says nothing about
+it, and its posts stay `unrouted`.

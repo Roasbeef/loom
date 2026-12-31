@@ -48,6 +48,9 @@ pub type Outcome {
   /// The router decided it needs nothing.
   Ignored
 
+  /// The router asked the owner something about it and is waiting to be told.
+  Asked
+
   /// The router was offered it several times and decided nothing.
   Unrouted
 
@@ -316,6 +319,7 @@ pub fn outcome_words(
     Ticketed -> Some("work on " <> named)
     Stopped -> Some("stopped " <> named)
     Ignored -> Some("the router found nothing to do")
+    Asked -> Some("the router asked you about this")
     Unrouted -> Some("the router could not decide what to do with this")
     UnknownOutcome(word) -> Some(word)
   }
@@ -444,6 +448,7 @@ fn outcome_of(word: String) -> Outcome {
     "ticket" -> Ticketed
     "stopped" -> Stopped
     "ignored" -> Ignored
+    "asked" -> Asked
     "unrouted" -> Unrouted
     other -> UnknownOutcome(other)
   }
