@@ -5248,6 +5248,7 @@ fn seated(
         session,
         settings.base_policy,
         config.projects.settings.lookups,
+        config.projects.settings.local_work,
       ))
 
       // Only the router and the workers of a project are seated. Every other
@@ -5392,6 +5393,7 @@ pub fn project_env(
       jev_model: config.jev.settings.model,
       agents: config.projects.settings.agents,
       max_reminders: config.projects.settings.max_reminders,
+      local_work: config.projects.settings.local_work,
     ),
     jev: config.jev.client,
     logger:,
