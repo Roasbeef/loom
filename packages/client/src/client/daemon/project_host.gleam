@@ -172,6 +172,9 @@ pub type Ports {
     /// Removes the worktree of an assignment whose ticket has ended, or keeps
     /// it because it holds commits its base lacks.
     release_worktree: fn(ReleaseRequest) -> Result(Released, String),
+    /// Makes the checkout of a project that belongs to one of this one's team, or
+    /// finds it (protocol-change/166), and answers its path.
+    cut_checkout: fn(String) -> Result(String, String),
     /// The endpoint of a resident session, or why it has none.
     endpoint_of: fn(String) -> Result(peer_mail.Endpoint, peer_mail.Failure),
     /// Takes the head of an assignment's clone into the project's host
@@ -787,6 +790,8 @@ pub opaque type Message {
   ReadLive(reply: Subject(List(String)))
   CountNeeding(reply: Subject(Int))
   Retire(reply: Subject(Result(Nil, String)))
+  End(by: String, reply: Subject(Result(Nil, String)))
+  CutCheckout(name: String, reply: Subject(Result(String, String)))
   StopTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   CloseTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   RouterRunEnded(at_ms: Int)
@@ -1512,6 +1517,40 @@ pub fn retire(handle: Handle) -> Result(Nil, String) {
   |> result.flatten
 }
 
+/// Ends the project's actor whatever is being worked, for a project that is not to
+/// run again (protocol-change/166). `retire` asks a person to stop each ticket first.
+/// Here the word that it is over has been given, and nobody may be there to press.
+///
+/// Each ticket that holds a slot is recorded as stopped by `by`, and then the actor ends,
+/// all in one turn. The sessions are left to the caller, which has the list of all that
+/// the project ever had and can go through it again. An error leaves the actor running
+/// and is safe to answer by asking again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.end(handle, by: "the team's end")
+/// ```
+pub fn end(handle: Handle, by by: String) -> Result(Nil, String) {
+  ask(handle, End(by, _))
+  |> result.flatten
+}
+
+/// Makes a checkout of this project's repository for one of its team, under this name,
+/// or finds the one that is there. The actor does it because it has the sandboxed Git
+/// that may read the owner's repository. One that does not answer in time may still
+/// finish it, and asking again then finds it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.cut_checkout(handle, "team-ab-0")
+/// ```
+pub fn cut_checkout(handle: Handle, name: String) -> Result(String, String) {
+  ask(handle, CutCheckout(name, _))
+  |> result.flatten
+}
+
 /// How many tickets hold a worker slot in a project that has no actor, read
 /// from its ledger by the replay an actor starts with. Starting an actor to ask
 /// it would perform everything that fell due while the project was down, such
@@ -2175,6 +2214,25 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
           actor.continue(host)
         }
       }
+
+    // No assignment can start between the last ticket's stop and the actor's end, and a
+    // row of the queue that was still to be performed never is.
+    End(by, reply) ->
+      case stop_working(host, by) {
+        Ok(ended) -> {
+          close_running_routines(ended)
+          process.send(reply, Ok(Nil))
+          actor.stop()
+        }
+        Error(#(kept, reason)) -> {
+          process.send(reply, Error(reason))
+          actor.continue(kept)
+        }
+      }
+    CutCheckout(name, reply) -> {
+      process.send(reply, host.ports.cut_checkout(name))
+      actor.continue(host)
+    }
     StopTicket(ticket, by, reply) -> {
       let #(next, answer) = stop_now(host, ticket, by)
       process.send(reply, answer)
@@ -3599,10 +3657,17 @@ fn start_now(
     )
     use about <- result.try(led_from(host, relay, opening.about))
 
-    // The tool's two forms are the list's two kinds.
+    // Each form the tool has is one kind of the list.
     let kind = case opening.opens {
       tools.OpensThread(to:) -> project_starts.Thread(to:)
       tools.HandsOff(to:) -> project_starts.HandOff(to:)
+      tools.AsksForTeam(hours:, parts:) ->
+        project_starts.Team(
+          hours:,
+          parts: list.map(parts, fn(part) {
+            project_starts.Part(part.part, part.job, part.tokens)
+          }),
+        )
     }
 
     let title = string.trim(opening.title)
@@ -5717,6 +5782,25 @@ fn stop_now(
   {
     Ok(next) -> #(next, Ok(Nil))
     Error(failure) -> #(host, Error(not_committed_text(failure)))
+  }
+}
+
+/// Stops the first ticket that holds a slot, and goes on until none does. A slot that
+/// comes free is given to the next ticket in line at once, so the tickets are looked at
+/// anew each time. A stopped ticket never resumes, so it ends.
+fn stop_working(host: Host, by: String) -> Result(Host, #(Host, String)) {
+  let working =
+    state.tickets_oldest_first(host.engine)
+    |> list.find(fn(ticket) { option.is_some(state.active_assignment(ticket)) })
+
+  // What was stopped before a failure stays stopped, and is not asked for again.
+  case working {
+    Error(Nil) -> Ok(host)
+    Ok(ticket) ->
+      case stop_now(host, ticket.id.value, by) {
+        #(next, Ok(Nil)) -> stop_working(next, by)
+        #(kept, Error(reason)) -> Error(#(kept, reason))
+      }
   }
 }
 
@@ -9700,6 +9784,7 @@ fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
         project_sources.StartsGo -> "yes"
       }),
     ),
+    #("team_of_at_most", json.Int(relay.team_size)),
   ])
 }
 
@@ -11603,6 +11688,28 @@ fn held_rows(host: Host) -> List(JsonValue) {
   |> list.map(fn(row) { row.1 })
 }
 
+/// The members of a team under the text that asks for it, so that the owner lets go of
+/// nothing they did not read. The room shows the list again, and there it is signed.
+fn plan_text(kind: project_starts.Kind) -> String {
+  case project_starts.plan_of(kind) {
+    None -> ""
+    Some(#(hours, parts)) ->
+      "\n\nFor "
+      <> int.to_string(hours)
+      <> " hours:"
+      <> string.concat(
+        list.map(parts, fn(part) {
+          "\n- "
+          <> part.part
+          <> ", at most "
+          <> int.to_string(part.tokens)
+          <> " tokens: "
+          <> part.job
+        }),
+      )
+  }
+}
+
 /// A thread or a hand-off that waits, as the board carries a reply that does. The
 /// owner reads its title above its text, and rules on it in the same way.
 fn held_start(
@@ -11612,6 +11719,7 @@ fn held_start(
   let #(purpose, to) = case start.kind {
     project_starts.Thread(to:) -> #("new thread", option.unwrap(to, "everyone"))
     project_starts.HandOff(to:) -> #("hand-off", to)
+    project_starts.Team(..) -> #("team", "you")
   }
 
   // Everything else about a start is the router's and the relay's to know.
@@ -11623,7 +11731,7 @@ fn held_start(
           key,
           start.source <> "/" <> to,
           purpose,
-          start.title <> "\n\n" <> text,
+          start.title <> "\n\n" <> text <> plan_text(start.kind),
           start.at_ms,
         ),
       ))

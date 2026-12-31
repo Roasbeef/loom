@@ -20,6 +20,7 @@ import client/project_settings
 import client/projectseam
 import client/worktrees
 import core/json
+import gleam/bool
 import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -244,6 +245,39 @@ pub fn a_restart_replays_the_same_board_and_starts_no_second_session_test() {
       }
     })
   assert restarted == []
+}
+
+// The end of a project whose word is given (protocol-change/166). A slot that a stopped
+// ticket leaves goes to the next in line at once, so the end has to go on until nobody is
+// left. It is the ledger that says so, for the actor is gone.
+pub fn an_ended_project_leaves_no_ticket_at_work_test() {
+  let rig = rig("ended")
+  let rig =
+    Rig(..rig, config: project_host.Config(..rig.config, max_workers: 4))
+  let handle = start(rig)
+  list.each(["a", "b", "c", "d", "e", "f"], fn(letter) {
+    let assert Ok(_) = project_host.post(handle, letter, "fix " <> letter)
+      as "the owner posts"
+    let assert Ok([tools.Applied]) =
+      project_host.route(handle, [accept(letter)])
+      as "the router takes it"
+    Nil
+  })
+
+  // Four are at work and two wait for a slot. A session is asked for a moment after the
+  // router took the post, so each is waited for.
+  await_started(rig, 4)
+  assert project_host.retire(handle) |> result.is_error
+  let assert Ok(pid) = process.subject_owner(handle.commands)
+    as "the actor has a process"
+  let watch = process.monitor(pid)
+  assert project_host.end(handle, by: "the test") == Ok(Nil)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(watch, fn(down) { down })
+    |> process.selector_receive(5000)
+    as "the actor is gone"
+  assert project_host.working_at_rest(rig.config) == Ok(0)
 }
 
 pub fn a_failed_start_retries_under_the_same_key_test() {
@@ -1938,6 +1972,16 @@ pub fn a_ledger_with_mixed_batches_still_starts_and_records_the_rule_once_test()
 
 fn answer(trigger: String, text: String) -> tools.Reply {
   tools.Reply(model.TriggerId(trigger), tools.Answer, text)
+}
+
+// Waits until the actor has asked for this many sessions more.
+fn await_started(rig: Rig, count: Int) -> Nil {
+  use <- bool.guard(count == 0, Nil)
+  case process.receive(rig.seen, 5000) {
+    Ok(Started(_)) -> await_started(rig, count - 1)
+    Ok(Sent(..)) -> await_started(rig, count)
+    Error(Nil) -> panic as "a session is asked for"
+  }
 }
 
 // The sessions the host started, by key.

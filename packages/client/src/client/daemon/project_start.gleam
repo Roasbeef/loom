@@ -52,6 +52,7 @@ import client/daemon/project_desk
 import client/daemon/project_host
 import client/daemon/project_places
 import client/daemon/project_shelf
+import client/daemon/project_teams.{type Teams}
 import client/daemon/project_verdict
 import client/goalcheck
 import client/goalstate
@@ -69,12 +70,15 @@ import client/project_packs
 import client/project_place.{type Place}
 import client/project_poller
 import client/project_publish
+import client/project_relay
 import client/project_remote
 import client/project_repo
 import client/project_scan
 import client/project_settings
+import client/project_sources
 import client/project_standing
 import client/project_store
+import client/project_team.{type Team}
 import client/project_template
 import client/project_transcript
 import client/projectseam
@@ -163,11 +167,62 @@ pub type Control {
     /// What a verdict needs to measure Jev: the setting in force and the
     /// transport with its key.
     jev: project_verdict.Jev,
+    /// The teams that relays bring for the projects (protocol-change/166).
+    teams: TeamDoor,
     /// What a person holds of a project beyond its board: its details, its
     /// member sessions, and archive and restore (protocol-change/138).
     places: project_places.Places,
     /// The projects' shared files (protocol-change/151).
     files: project_shelf.Shelf,
+  )
+}
+
+/// What the control commands may do about teams. Who is asking is judged behind it, since
+/// a relay's member may use the first two.
+pub type TeamDoor {
+  TeamDoor(
+    /// Takes a team for a project.
+    take: fn(String, project_relay.Caller, project_team.Asking) ->
+      Result(Team, project_relay.Refusal),
+    /// Ends a team, named by its project, its relay and the digest of what was signed.
+    end: fn(String, project_relay.Caller, String, String) ->
+      Result(Team, project_relay.Refusal),
+    /// The teams of a project, those that are over among them.
+    of: fn(String) -> Result(List(Team), Nil),
+  )
+}
+
+/// A door for a control that serves only a board. Nobody may bring a team there.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_start.no_teams().of("p-1") == Ok([])
+/// ```
+pub fn no_teams() -> TeamDoor {
+  TeamDoor(
+    take: fn(_, _, _) { Error(project_relay.NotAllowed) },
+    end: fn(_, _, _, _) { Error(project_relay.NotAllowed) },
+    of: fn(_) { Ok([]) },
+  )
+}
+
+/// The door over the process that keeps the teams.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.team_door(env, teams)
+/// ```
+pub fn team_door(env: Env, teams: Teams) -> TeamDoor {
+  TeamDoor(
+    take: fn(project, caller, asking) {
+      take_team(env, teams, project, caller, asking)
+    },
+    end: fn(project, caller, source, team) {
+      end_team(env, teams, project, caller, source, team)
+    },
+    of: fn(project) { project_teams.of_project(teams, project) },
   )
 }
 
@@ -491,6 +546,7 @@ fn ensure_running(
   case project_book.get(env.book, project.id) {
     Ok(running) -> Ok(running)
     Error(Nil) -> {
+      use Nil <- result.try(may_run(env, project.workspace))
       shared_directory(env, project.id)
       project_book.launch(env.book, config_of(env, project))
     }
@@ -549,9 +605,344 @@ fn config_of(env: Env, project: catalogue.Project) -> project_host.Config {
     // is only for a run that never ends, so it is longer than a helper's ten
     // minutes.
     router_turn_ms: 900_000,
-    policy: env.policy,
+    policy: project_host.Policy(
+      ..env.policy,
+      sources: sources_of(env, project.workspace),
+    ),
     ports: fn() { ports_for(env, project) },
   )
+}
+
+// --- teams -------------------------------------------------------------------
+
+/// The team a workspace is a member's checkout of, with the member's place in it, or
+/// none for a workspace of any other kind. An error is a member's project whose record
+/// can't be read or is gone. Nothing may be done with one of those but to stop it, since
+/// the record might have said that its team is over.
+fn team_of(
+  env: Env,
+  workspace: String,
+) -> Result(Option(#(Team, Int)), String) {
+  case project_team.standing(workspace) {
+    None -> Ok(None)
+    Some(#(id, place)) ->
+      case project_teams.read(teams_directory(env), id) {
+        Ok(Some(team)) -> Ok(Some(#(team, place)))
+        Ok(None) -> Error("the record of its team is gone")
+        Error(reason) -> Error("the record of its team: " <> reason)
+      }
+  }
+}
+
+fn teams_directory(env: Env) -> String {
+  env.state_root <> "/relay-teams"
+}
+
+/// Whether a project of this workspace may have an actor. Every start of one comes
+/// through here with the project held, and so does every end of a team's member, so a
+/// team that is over has nobody started again.
+fn may_run(env: Env, workspace: String) -> Result(Nil, String) {
+  use found <- result.try(team_of(env, workspace))
+
+  // Every other project is the owner's to start.
+  case found {
+    None -> Ok(Nil)
+    Some(#(team, place)) -> project_team.may_run(team, place, env.now_ms())
+  }
+}
+
+/// The name of the member whose project this is, for the program that checks messages.
+fn member_name(env: Env, workspace: String) -> Option(String) {
+  case team_of(env, workspace) {
+    Ok(Some(#(team, place))) ->
+      list.drop(team.members, place)
+      |> list.first
+      |> result.map(fn(member) { member.name })
+      |> option.from_result
+    Ok(None) | Error(_) -> None
+  }
+}
+
+/// The sources of a project. A member's are made from those of the project whose agent
+/// asked for the team, and a member that can't be told whose it is has none.
+fn sources_of(env: Env, workspace: String) -> project_sources.Sources {
+  let sources = env.policy.sources
+
+  // The three answers are three kinds of project.
+  case team_of(env, workspace) {
+    Ok(None) -> sources
+    Error(_) -> project_sources.none
+    Ok(Some(#(team, place))) ->
+      project_sources.Sources(
+        ..sources,
+        relays: list.filter(sources.relays, fn(relay) {
+          project_id(relay.workspace) == team.project
+        }),
+      )
+      |> project_team.sources_for(team, place, workspace)
+  }
+}
+
+/// Starts the process that keeps the daemon's teams. It comes before `reopen`, though a
+/// project that starts reads its team's record itself and waits for nobody.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.teams(env)
+/// ```
+pub fn teams(env: Env) -> Result(Teams, String) {
+  project_teams.start(project_teams.Ports(
+    now_ms: env.now_ms,
+    directory: teams_directory(env),
+    make: fn(team, place, member) { make_member(env, team, place, member) },
+    stop: fn(team, place, _member) { stop_member(env, team, place) },
+    used: fn(project) { tokens_of(env, project) },
+    logger: env.logger,
+  ))
+}
+
+/// Makes a member's project: its checkout, the project itself on the profile that its
+/// proposer's is on, and its job as the first message. Each of the three finds what an
+/// earlier try left, so a daemon that died in the middle does the whole of it again.
+fn make_member(
+  env: Env,
+  team: Team,
+  place: Int,
+  member: project_team.Member,
+) -> Result(String, String) {
+  use parent <- result.try(
+    project_book.get(env.book, team.project)
+    |> result.replace_error("the project that asked for the team does not run"),
+  )
+  use path <- result.try(project_host.cut_checkout(
+    parent,
+    project_team.checkout_name(team.id, place),
+  ))
+  use router <- result.try(
+    manager.get(env.registry, parent.router_session)
+    |> result.map_error(fn(error) { string.inspect(error) }),
+  )
+  use made <- result.try(
+    create(env, path, member.name, router.registration.profile)
+    |> result.map_error(fn(refusal) {
+      case refusal {
+        ProfileRefused(_) -> "its proposer's model profile can't be used"
+        NotMade(words:) -> words
+      }
+    }),
+  )
+  use handle <- result.try(
+    project_book.get(env.book, made.project)
+    |> result.replace_error("its project does not run"),
+  )
+
+  // The owner signed the job, so it is the owner's word and not its proposer's.
+  project_host.post(
+    handle,
+    project_team.job_id(team.id, place),
+    project_team.first_words(team, place, member),
+  )
+  |> result.replace(made.project)
+}
+
+/// Stops a member's project for good, however far it came. The caller has written that it
+/// is to be stopped, so whoever holds the project next is refused by `may_run`.
+///
+/// The actor ends first, then the row is marked, then every session it ever had is told to
+/// stop. Each step is safe to do again, and an error at one of them has the whole of it
+/// done again.
+fn stop_member(env: Env, team: Team, place: Int) -> Result(Nil, String) {
+  let path =
+    project_repo.clone_path(
+      project_repo.Layout(
+        state_root: env.state_root,
+        project: team.project,
+        owner: "",
+      ),
+      project_team.checkout_name(team.id, place),
+    )
+
+  // Without a checkout there never was a project. It is made there and nowhere else.
+  use <- bool.guard(when: !bootstrap.path_exists(path), return: Ok(Nil))
+  use workspace <- result.try(bootstrap.canonical_directory(path))
+  project_book.holding(env.book, project_id(workspace), fn() {
+    use found <- result.try(project_of(env, workspace))
+
+    // A checkout may be there without its project, when the daemon died between them.
+    case found {
+      None -> Ok(Nil)
+      Some(project) -> put_down(env, project)
+    }
+  })
+  |> result.flatten
+}
+
+/// Ends a project that the caller holds, whatever is being worked in it.
+fn put_down(env: Env, project: catalogue.Project) -> Result(Nil, String) {
+  // A project without an actor works on nothing.
+  use Nil <- result.try(case project_book.get(env.book, project.id) {
+    Error(Nil) -> Ok(Nil)
+    Ok(handle) -> project_host.end(handle, by: "the end of its team")
+  })
+
+  project_book.drop(env.book, project.id)
+  use Nil <- result.try(
+    in_catalogue(env, fn(store) { catalogue.archive_project(store, project.id) })
+    |> result.map_error(catalogue_text),
+  )
+  use sessions <- result.try(sessions_of(env, project))
+  list.try_each(sessions, stop_one(env.registry, _))
+}
+
+/// Every session a project ever had: its router's and its workers', ended ones too.
+fn sessions_of(
+  env: Env,
+  project: catalogue.Project,
+) -> Result(List(String), String) {
+  in_catalogue(env, fn(store) {
+    catalogue.project_worker_sessions(store, project.id)
+  })
+  |> result.map(fn(workers) { [project.router_session, ..workers] })
+  |> result.map_error(catalogue_text)
+}
+
+/// The tokens that all sessions of a project have used, from what each has saved. What a
+/// provider read again from its cache counts too, as it does on the owner's bill.
+///
+/// A session whose file is not there yet has used none. One whose file can't be read is
+/// left out, so the limit is held as well as it can be and one damaged file does not end
+/// it for the others.
+fn tokens_of(env: Env, project: String) -> Result(Int, String) {
+  use found <- result.try(
+    in_catalogue(env, fn(store) { catalogue.project(store, project) })
+    |> result.map_error(catalogue_text)
+    |> result.try(option.to_result(_, "there is no such project")),
+  )
+  use sessions <- result.map(sessions_of(env, found))
+  list.filter_map(sessions, fn(session) {
+    use view <- result.try(
+      manager.get(env.registry, session) |> result.replace_error(Nil),
+    )
+    use id <- result.try(
+      ids.parse_session_id(session) |> result.replace_error(Nil),
+    )
+    use used <- result.map(
+      sqlite.usage_at(path: view.registration.path, session: id)
+      |> result.replace_error(Nil),
+    )
+    used.input + used.output + used.cache_read + used.cache_write
+  })
+  |> int.sum
+}
+
+/// Takes a team that a relay brought, once the owner's own program says that the owner
+/// signed it. The answer is the team as it stands, and it is the same for a repeat: a
+/// team that is there is not checked again, and one that is over says so.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.take_team(env, teams, "p-1", caller, asking)
+/// ```
+fn take_team(
+  env: Env,
+  teams: Teams,
+  project: String,
+  caller: project_relay.Caller,
+  asking: project_team.Asking,
+) -> Result(Team, project_relay.Refusal) {
+  use relay <- result.try(relay_of(env, project, caller, asking.source))
+  let id = project_team.id_of(project, relay.name, asking.team)
+
+  // The process has the last word on what is there. This look only spares the program.
+  case project_teams.read(teams_directory(env), id) {
+    Ok(Some(held)) -> Ok(held)
+    Error(_) -> Error(project_relay.Unavailable)
+    Ok(None) -> {
+      use team <- result.try(
+        project_team.asked(project, relay, asking, env.now_ms())
+        |> result.map_error(project_relay.Refused),
+      )
+      use Nil <- result.try(signed(env, relay, team, asking.proof))
+      project_teams.create(teams, team)
+      |> result.replace_error(project_relay.Unavailable)
+    }
+  }
+}
+
+/// Asks the owner's program about a team. Without a program there is nobody to say yes.
+fn signed(
+  env: Env,
+  relay: project_sources.Relay,
+  team: Team,
+  proof: String,
+) -> Result(Nil, project_relay.Refusal) {
+  use command <- result.try(option.to_result(
+    relay.checker,
+    project_relay.NotAllowed,
+  ))
+  let directory = env.state_root <> "/relay-checks"
+
+  // Only a yes makes anything. Silence has the relay come again.
+  case project_checker.ask_team(directory, command, team, proof) {
+    Ok(project_checker.Yes) -> Ok(Nil)
+    Ok(project_checker.No) ->
+      Error(project_relay.Refused(
+        "it is not shown that the owner signed this team",
+      ))
+    Error(reason) -> {
+      log.warn(env.logger, "project.checker_failed", [
+        field.text(key: "reason", value: reason),
+      ])
+      Error(project_relay.Unavailable)
+    }
+  }
+}
+
+/// Ends a team by its relay's or the owner's word. It is not checked, because an end that
+/// nobody signed costs a team, and one that is refused costs what the team goes on to use.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_start.end_team(env, teams, "p-1", caller, "room", digest)
+/// ```
+fn end_team(
+  env: Env,
+  teams: Teams,
+  project: String,
+  caller: project_relay.Caller,
+  source: String,
+  team: String,
+) -> Result(Team, project_relay.Refusal) {
+  use Nil <- result.try(
+    project_team.is_digest(team) |> result.map_error(project_relay.Refused),
+  )
+
+  // A stranger hears no more than that it may not.
+  use Nil <- result.try(case caller {
+    // The owner may end a team whose relay is out of the table by now.
+    project_relay.AsOwner -> Ok(Nil)
+    project_relay.AsMember(_) ->
+      relay_of(env, project, caller, source) |> result.replace(Nil)
+  })
+
+  project_teams.end(teams, project:, source:, team:)
+  |> result.replace_error(project_relay.Unavailable)
+}
+
+/// The relay of a project that the caller may use. The project need not run.
+fn relay_of(
+  env: Env,
+  project: String,
+  caller: project_relay.Caller,
+  source: String,
+) -> Result(project_sources.Relay, project_relay.Refusal) {
+  list.filter(env.policy.sources.relays, fn(relay) {
+    project_id(relay.workspace) == project
+  })
+  |> project_relay.authorized(caller, source)
 }
 
 /// The router prompt and model a project's actor runs, so a verdict can be
@@ -699,14 +1090,14 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     run_routine: fn(request) { run_routine(env, project, layout, request) },
     rest_routine: fn(routine) { rest_routine(env, project.id, routine) },
     open_session: fn(session) { open_and_wait(env.registry, session) },
-    stop_session: fn(session) {
-      manager.stop_session(env.registry, session)
-      |> result.replace(Nil)
-      |> result.map_error(fn(error) { string.inspect(error) })
-    },
+    stop_session: fn(session) { stop_one(env.registry, session) },
     release_worktree: fn(request) {
       use trees <- result.try(trees)
       release_tree(layout, trees, request)
+    },
+    cut_checkout: fn(name) {
+      use trees <- result.try(trees)
+      project_repo.checkout_for(trees, layout, name)
     },
     endpoint_of: fn(session) {
       case manager.resolve(env.registry, session) {
@@ -768,7 +1159,12 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     gh_runner: fn() { project_poller.runner(project_publish.tools()) },
     check_sender: fn(command, delivery) {
-      project_checker.ask(env.state_root <> "/relay-checks", command, delivery)
+      project_checker.ask(
+        env.state_root <> "/relay-checks",
+        command,
+        delivery,
+        to: member_name(env, project.workspace),
+      )
     },
     remote_url: fn() { option.from_result(project_repo.pinned_url(layout)) },
     jev: env.jev,
@@ -787,6 +1183,17 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     },
     logger: env.logger,
   )
+}
+
+/// Tells a session to stop. One that the registry has no record of is stopped already.
+fn stop_one(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Nil, String) {
+  case manager.stop_session(registry, session) {
+    Ok(_) | Error(manager.Catalogue(catalogue.Missing)) -> Ok(Nil)
+    Error(error) -> Error(string.inspect(error))
+  }
 }
 
 /// A page of a worker's conversation, from its session's file. The path is the
@@ -2048,12 +2455,9 @@ pub fn places(env: Env) -> project_places.Places {
       let resting = Env(..env, worktrees_for: fn(_) { Error("not running") })
       project_host.working_at_rest(config_of(resting, project))
     },
-    stop_router: fn(project) {
-      manager.stop_session(env.registry, project.router_session)
-      |> result.replace(Nil)
-      |> result.map_error(fn(error) { string.inspect(error) })
-    },
+    stop_router: fn(project) { stop_one(env.registry, project.router_session) },
     now_ms: env.now_ms,
+    may_run: fn(project) { may_run(env, project.workspace) },
     decision_service: decision_service(env.policy.router, env.jev),
   ))
 }

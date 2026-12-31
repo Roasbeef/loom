@@ -6,6 +6,7 @@ import client/peer_mail
 import client/project_relay
 import client/project_relay_outbox
 import client/project_starts
+import client/project_team
 import core/agency_limits
 import core/clock
 import core/ids
@@ -668,6 +669,66 @@ pub fn project_relay_outbox_requires_its_cursor_test() {
     assert result.is_error(read(after))
   })
   assert result.is_error(read([#("after", json.String("418"))]))
+}
+
+// A team is taken whole. A field that is left out or of another kind is refused here, and
+// what the values say is `project_team`'s to judge (protocol-change/166).
+pub fn a_team_is_read_whole_test() {
+  let member = [
+    #("name", json.String("ada-bot-docs-7f")),
+    #("job", json.String("write the notes")),
+    #("tokens", json.Int(5)),
+  ]
+  let body = [
+    #("project", json.String("p-1")),
+    #("source", json.String("room")),
+    #("team", json.String("ab")),
+    #("proposer", json.String("ada-bot")),
+    #("until_ms", json.Int(9)),
+    #("members", json.Array([json.Object(member)])),
+    #("proof", json.String("c2ln")),
+  ]
+  let read = fn(fields) {
+    protocol.decode(envelope(1, "projects.bring_team", fields))
+  }
+  assert read(body)
+    == Ok(protocol.Request(
+      1,
+      protocol.BringTeam(
+        "p-1",
+        project_team.Asking(
+          source: "room",
+          team: "ab",
+          proposer: "ada-bot",
+          until_ms: 9,
+          members: [
+            project_team.Wanted("ada-bot-docs-7f", "write the notes", 5),
+          ],
+          proof: "c2ln",
+        ),
+      ),
+    ))
+  list.each(body, fn(field) {
+    assert result.is_error(
+      read(list.filter(body, fn(each) { each.0 != field.0 })),
+    )
+  })
+  list.each(member, fn(field) {
+    let short = list.filter(member, fn(each) { each.0 != field.0 })
+    let members = #("members", json.Array([json.Object(short)]))
+    assert result.is_error(read(list.key_set(body, "members", members.1)))
+  })
+
+  // A proof is bounded, and so is the command around it.
+  let long = json.String(string.repeat("a", 49_153))
+  assert result.is_error(read(list.key_set(body, "proof", long)))
+
+  let ends = fn(fields) {
+    protocol.decode(envelope(1, "projects.end_team", fields))
+  }
+  assert ends(list.take(body, 3))
+    == Ok(protocol.Request(1, protocol.EndTeam("p-1", "room", "ab")))
+  assert result.is_error(ends(list.take(body, 2)))
 }
 
 // `tools.calls` (protocol-change/164) deletes what it confirms, so a reader that
