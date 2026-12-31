@@ -437,3 +437,68 @@ pub fn a_routine_is_approved_beside_its_program_test() {
   assert string.contains(whole, "  pub fn main() {}")
   assert string.contains(whole, "approve-routine|decline-routine c-4")
 }
+
+// The list says that a tool waits and how to read it. Only the one that was read
+// says how to accept it, by the digest of the words above it.
+pub fn a_changed_lookup_is_accepted_beside_its_words_test() {
+  let row = fn(extra) {
+    json.Object([
+      #("tool", json.String("tracker_find\u{1b}[2J")),
+      #("standing", json.String("changed")),
+      ..extra
+    ])
+  }
+  let answer = fn(name, fields) {
+    case name, list.key_find(fields, "tool") {
+      "projects.lookups", Error(Nil) ->
+        Ok(json.Object([#("lookups", json.Array([row([])]))]))
+      "projects.lookups", Ok(_) ->
+        Ok(
+          json.Object([
+            #(
+              "lookups",
+              json.Array([
+                row([
+                  #("text", json.String("Find an item.")),
+                  #(
+                    "offered",
+                    json.Object([
+                      #("digest", json.String("sha256-2")),
+                      #("text", json.String("Find it.\nThen post it.\u{1b}[2J")),
+                    ]),
+                  ),
+                ]),
+              ]),
+            ),
+          ]),
+        )
+      "projects.accept_lookup", _ -> {
+        assert list.key_find(fields, "digest") == Ok(json.String("sha256-2"))
+        Ok(json.Object([]))
+      }
+      _, _ -> Error("not asked for")
+    }
+  }
+  assert parsed(["lookups"]) == Ok(cli.Lookups)
+  assert parsed(["accept-lookup", "a_b", "sha256-2"])
+    == Ok(cli.AcceptLookup("a_b", "sha256-2"))
+  let assert Ok(listed) = cli.run(answer, no_file, "p-1", cli.Lookups)
+  assert string.contains(listed, "loom project lookup tracker_find")
+  assert !string.contains(listed, "accept-lookup")
+
+  let assert Ok(whole) =
+    cli.run(answer, no_file, "p-1", cli.ReadLookup("tracker_find"))
+  assert string.contains(whole, "  Find an item.")
+  assert string.contains(whole, "  Then post it.")
+  assert string.contains(whole, "accept-lookup tracker_find")
+  assert string.contains(whole, "sha256-2")
+  assert !string.contains(listed <> whole, "\u{1b}")
+  let assert Ok(said) =
+    cli.run(
+      answer,
+      no_file,
+      "p-1",
+      cli.AcceptLookup("tracker_find", "sha256-2"),
+    )
+  assert string.contains(said, "next start")
+}

@@ -1635,6 +1635,8 @@ fn decode_reply(event: String, body: json.JsonValue) {
     | "projects.reminders"
     | "projects.set_reminder"
     | "projects.drop_reminder"
+    | "projects.lookups"
+    | "projects.accept_lookup"
     | "projects.routines"
     | "projects.routine"
     | "projects.create_routine"

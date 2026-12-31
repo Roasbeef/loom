@@ -9,12 +9,13 @@
 ////
 //// ## Flow
 ////
-//// `proposals`, `notes` and `reminders` read the board; `change_words` and `summary` say what
+//// `proposals`, `notes` and `reminders` read the board and `lookups` a reply of its own; `change_words` and `summary` say what
 //// waits; `ruling_word` is the owner's answer and `ruled_words` what became of it.
 
 import core/json.{type JsonValue}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option}
 import gleam/result
 import session_view/text_hygiene
 
@@ -128,6 +129,66 @@ pub fn reminders(body: JsonValue) -> List(Reminder) {
     id:,
     text: text_hygiene.multiline(words),
     when: "in " <> spelled(minutes) <> repeat <> setter,
+  )
+}
+
+/// A tool of an MCP server that the router looks things up with.
+pub type Lookup {
+  Lookup(
+    /// The name the router calls it by, which `projects.accept_lookup` takes.
+    tool: String,
+    /// Whether the router has it.
+    standing: LookupStanding,
+    /// What its server said when it was accepted, or empty where the list does not
+    /// carry it.
+    text: String,
+    /// The digest and the text of what the server says now, where that waits for the
+    /// owner and the reply carries it.
+    offered: Option(#(String, String)),
+  )
+}
+
+/// Whether the router has a lookup tool.
+pub type LookupStanding {
+  /// It has the tool in the form the owner knows.
+  InUse
+
+  /// The server changed the tool, and the router goes without until the owner
+  /// accepts it.
+  Changed
+}
+
+/// The tools of a `projects.lookups` reply. A standing this build does not know
+/// reads as changed, which is the one that asks the owner to look.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_notebook.lookups(json.Object([])) == []
+/// ```
+pub fn lookups(body: JsonValue) -> List(Lookup) {
+  use row <- list.filter_map(rows(body, "lookups"))
+  use tool <- result.map(text(row, "tool"))
+
+  // Anything but the one word is for the owner to look at.
+  let standing = case text(row, "standing") {
+    Ok("in_use") -> InUse
+    Ok(_) | Error(Nil) -> Changed
+  }
+
+  // Only the reply about one tool carries what its server says now.
+  let offered = {
+    use found <- result.try(member(row, "offered"))
+    use digest <- result.try(text(found, "digest"))
+    use words <- result.map(text(found, "text"))
+    #(digest, text_hygiene.multiline(words))
+  }
+
+  Lookup(
+    tool:,
+    standing:,
+    text: text_hygiene.multiline(result.unwrap(text(row, "text"), "")),
+    offered: option.from_result(offered),
   )
 }
 

@@ -2,6 +2,7 @@
 //// (protocol-change/147).
 
 import core/json
+import gleam/option.{None}
 import gleam/string
 import session_view/project_notebook
 
@@ -72,4 +73,24 @@ pub fn a_note_is_read_with_what_the_owner_said_test() {
       ),
     ]
   assert project_notebook.notes(json.Null) == []
+}
+
+pub fn a_lookup_is_read_with_what_waits_test() {
+  let body =
+    json.Object([
+      #(
+        "lookups",
+        json.Array([
+          row([#("tool", "a_find"), #("standing", "in_use")]),
+          row([#("tool", "a_count"), #("standing", "something newer")]),
+          row([#("standing", "in_use")]),
+        ]),
+      ),
+    ])
+  assert project_notebook.lookups(body)
+    == [
+      project_notebook.Lookup("a_find", project_notebook.InUse, "", None),
+      project_notebook.Lookup("a_count", project_notebook.Changed, "", None),
+    ]
+  assert project_notebook.lookups(json.Null) == []
 }

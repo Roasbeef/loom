@@ -1842,6 +1842,9 @@ may start, and a row that leaves either out is dropped and not shown as one with
 `last_words` tells the last run and `ruled_words` the owner's answer. `loom project` and the web
 project page draw them. `Board.routines` carries the list.
 
+`session_view/project_notebook.lookups` decodes a `projects.lookups` reply (protocol-change/165). A
+standing this build does not know reads as `Changed`. `loom project lookups` draws it.
+
 ## Project board (protocol-change/106)
 
 A ticket's `landed` is the branch its work was last put on (protocol-change/143), and `landed_words`
