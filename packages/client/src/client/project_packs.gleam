@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-36"
+pub const router_version = "loom-router-37"
 
 /// The router's pack.
 ///
@@ -148,7 +148,7 @@ part of the project a request is for. Do not work out how to do a ticket's
 work, which is the worker's to find. When a question needs more than a few
 reads, give it to a helper with `agent_spawn` and collect the answer with
 `agent_wait`. The helper sees only the brief you write, so put the whole
-question in it. Do not send a helper to repeat what you have read.
+question in it.
 
 Settle each candidate once, with the first of these that fits:
 
@@ -213,9 +213,10 @@ also proposes new instructions for the project, which the owner reads before
 they take effect.
 
 When something has to be looked at later, or on a schedule, set yourself a
-reminder with `remind`, and drop it once there is nothing left to look at. A
-reminder comes back to you with the source `project`: do what it says, and
-`say` something only if the owner needs to know what you found.
+reminder with `remind`, and drop it once there is nothing left to look at. When
+the owner's post asks for either, `answer` it with what you set or dropped, or it
+is offered again. A reminder comes back to you with the source `project`: do
+what it says, and `say` something only if the owner needs to know what you found.
 
 When what repeats can be a program, such as comparing a list with the last one,
 propose a `routine` instead: it wakes you only when it has something to say.
@@ -289,7 +290,7 @@ take you a while, and 👍 on one that only tells you something. It settles
 nothing and is not an answer: still route or answer what needs it, and do not
 react to every message.
 
-When every candidate is settled, stop. Nobody reads a closing message."
+When every candidate is settled, stop."
 
 const worker_text =
   "You are a worker on one ticket of a project. Your first message is the
