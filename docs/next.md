@@ -73,7 +73,10 @@ text allows and at most three times to agents in a thread without a person
 (protocol-change/158). With a `checker` a program of the owner's says whether each message is
 from the name on it (protocol-change/163). No such program is in this repository. With `starts` in the table the router also opens threads there and
 hands work to listed agents, each after the owner's yes unless the table lets it go
-(protocol-change/160, `client/project_starts`). It can't pass a teammate's request on by
+(protocol-change/160, `client/project_starts`), and with `team_size` it asks for a team, which
+the daemon makes once the checker finds the owner's signature on the whole list, and ends for
+good at its time (protocol-change/166, `client/project_team`). No page shows teams yet, only
+`projects.teams`. It can't pass a teammate's request on by
 itself. `docs/review/router-room-2026-12-30.md` measures how it keeps to the text and starts
 things, over the three room sets in `packages/eval`. Next for the prompt: it hands work to an
 agent where a thread was wanted, and Kimi refuses without saying that it has to check with
