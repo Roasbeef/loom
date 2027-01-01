@@ -40,12 +40,14 @@ A fixed one can't be set to a hundred by mistake. If five is wrong for somebody,
 
 **`mode = "limited"`** lets the router accept what the rule matches, with no verdict. In the 24
 hours before a message, at most five of the rule's messages may have reached a worker, whether they
-opened a ticket, joined one or reopened one. The engine counts them from its own record by the
+opened a ticket, joined one or reopened one, by when each came. The engine counts them from its own record by the
 host's clock, so a restart or a replay does not start the day again. Past five the message can
 still be answered, and the owner can still ask for the work.
 
 **`from`** names the senders a rule is for, exactly as the source names them. A rule may have it in any
-mode, and `limited` is refused without it, in the file and through `projects.set_mode`.
+mode, and `limited` is refused without it, in the file and through `projects.set_mode`. A rule whose names are taken out of the file returns to
+`observe`, or its ledger's `limited` would be for everybody. As with every mode, a new `mode` in the
+file does not change one the ledger has: `off` does, and so does taking the rule out.
 
 **The work stays inferred.** Its worker has no network and no approvals unless the rule grants them, it can't
 join a ticket a person asked for, and a person publishes what it makes.
@@ -55,7 +57,10 @@ member's relay has `allowed` where its proposer's has `open` (168).
 
 **The sender hears of it.** `acknowledge` was refused for all inferred work, because nobody had
 asked by name. It is now taken for a message that the owner lets the router answer and that became
-a ticket. An answer would settle the message and leave no work.
+a ticket, once for each, under any mode. An answer would settle the message and leave no work.
+
+**A retry gives a new worker only what the last one could have had.** On an inferred ticket it used
+to get every message of the thread from a listed sender, those that were held back included.
 
 ## What it costs
 

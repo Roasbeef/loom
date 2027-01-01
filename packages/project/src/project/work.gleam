@@ -735,10 +735,16 @@ pub fn recheck(current: State, id: TicketId) -> Step {
 /// message never reaches a worker whose mandate is explicit, the same rule
 /// `intake` applies when the message first arrives, so a retry cannot deliver
 /// what a live session was never given. A note of the router's was given to the
-/// worker it is about, whatever the mandate.
+/// worker it is about, whatever the mandate. On an inferred ticket an inferred
+/// message counts only if it was let through: one that the gate or a full day held
+/// back stays back.
 fn may_steer(current: State, ticket: Ticket, trigger: TriggerId) -> Bool {
   case ticket.mandate.strength, state.record(current, trigger) {
-    model.Inferred, _ -> True
+    model.Inferred, Ok(stored) ->
+      admitted_strength(stored) == Explicit
+      || model.is_note(stored.trigger)
+      || state.reached_a_worker(stored.fate)
+    model.Inferred, Error(_) -> False
     Explicit, Ok(stored) ->
       admitted_strength(stored) == Explicit || model.is_note(stored.trigger)
     Explicit, Error(_) -> False

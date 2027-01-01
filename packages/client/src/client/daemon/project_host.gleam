@@ -5045,15 +5045,10 @@ fn reply_now(
       )),
     )
     Ok(stored) ->
-      case queued.purpose, acknowledges_inferred_work(stored, queued.purpose) {
+      case queued.purpose, may_acknowledge(host, queued, stored) {
         tools.Answer, _ -> answer_with_words(host, queued, stored.trigger)
-        _, True -> #(
-          host,
-          Error(tools.NotPermitted(
-            "an acknowledgement is not sent for inferred work; use clarify or decline if the sender needs an answer",
-          )),
-        )
-        _, False ->
+        _, Error(refusal) -> #(host, Error(refusal))
+        _, Ok(Nil) ->
           case project_relay.is_relayed(queued.subject.value) {
             True -> write_relay_reply(host, queued, stored.trigger)
             False -> write_reply(host, queued)
@@ -5285,22 +5280,41 @@ fn say_now(
   }
 }
 
-/// Whether a reply is an acknowledgement of a trigger the project admitted
-/// only by inference. Clarifying and declining stay open, because they tell a
-/// person something they need, and so does telling a sender whom the owner lets the
-/// router answer that their message became work: nothing else can answer it then.
-fn acknowledges_inferred_work(
+/// Refuses an acknowledgement of a trigger the project admitted only by inference.
+/// Clarifying and declining stay open, because they tell a person something they
+/// need, and so does telling a sender that their message became work, if the owner
+/// lets the router answer them: nothing else can answer it then. That is said once,
+/// or two agents could thank each other for as long as they ran.
+fn may_acknowledge(
+  host: Host,
+  queued: tools.Reply,
   stored: state.TriggerRecord,
-  purpose: tools.Purpose,
-) -> Bool {
-  case purpose, stored.admission {
-    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) ->
-      !{ asking.invited(stored.trigger) && became_work(stored.fate) }
+) -> Result(Nil, tools.Refusal) {
+  let tells_of_work = asking.invited(stored.trigger) && became_work(stored.fate)
+  let word = purpose_word(tools.Acknowledge)
+
+  // Whether the sender may still be told is asked of the table in force.
+  case queued.purpose, stored.admission {
+    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) -> {
+      use <- bool.guard(
+        when: !tells_of_work,
+        return: Error(tools.NotPermitted(
+          "an acknowledgement is not sent for inferred work; use clarify or decline if the sender needs an answer",
+        )),
+      )
+      use <- bool.guard(
+        when: list.any(host.replies, fn(said) {
+          said.0 == queued.subject.value && said.1 == word
+        }),
+        return: Error(tools.NotPermitted("you have told the sender already")),
+      )
+      may_be_told(host, stored.trigger, queued.text)
+    }
     tools.Acknowledge, _
     | tools.Clarify, _
     | tools.Decline, _
     | tools.Answer, _
-    -> False
+    -> Ok(Nil)
   }
 }
 
@@ -11438,10 +11452,21 @@ fn configure_rules(host: Host) -> Host {
     let source = model.SourceId(rule.source)
     let id = model.RuleId(rule.name)
 
-    // A rule the ledger knows keeps the mode the ledger gave it.
-    case dict.has_key(acc.engine.modes, #(source, id)) {
-      True -> acc
-      False -> first_mode(acc, source, id, rule.mode)
+    // A rule the ledger knows keeps the mode the ledger gave it, while the file
+    // still has what that mode needs. `limited` without `from` would be for
+    // everybody.
+    case dict.get(acc.engine.modes, #(source, id)) {
+      Error(Nil) -> first_mode(acc, source, id, rule.mode)
+      Ok(mode) ->
+        case project_sources.may_be(rule, mode) {
+          Ok(Nil) -> acc
+          Error(_) -> {
+            log.warn(acc.ports.logger, "project.limited_needs_from", [
+              field.ident(key: "rule", value: rule.name),
+            ])
+            committed_or_same(acc, event.ModeSet(source, id, model.Observe))
+          }
+        }
     }
   })
 }

@@ -2814,12 +2814,12 @@ pub fn a_limited_rule_lets_a_named_agent_open_work_test() {
   let handle = start(rig)
 
   let _ = relayed(handle, said("1", "build-agent", "New report 12"))
-  let _ = relayed(handle, said("2", "other", "New report 12"))
-  let _ = relayed(handle, said("3", "mallory", "New report 12"))
+  let _ = relayed(handle, said("2", "mallory", "New report 12"))
+  let _ = relayed(handle, said("3", "other", "New report 12"))
   let _ =
     collect(rig, fn(seen) {
       project_host.router_run_ended(handle, time(rig.clock) + 1000)
-      list.contains(router_got(seen), "r~room~2")
+      list.contains(router_got(seen), "r~room~3")
     })
 
   let tells = fn(subject) {
@@ -2829,23 +2829,41 @@ pub fn a_limited_rule_lets_a_named_agent_open_work_test() {
     )
   }
   assert result.is_error(tells("r~room~1"))
-  let assert Ok([tools.Declined(_), tools.Declined(_)]) =
-    project_host.route(handle, [accept("r~room~2"), accept("r~room~3")])
+  let assert Ok([tools.Declined(other), tools.Declined(stranger)]) =
+    project_host.route(handle, [accept("r~room~3"), accept("r~room~2")])
     as "the rule names neither of them"
+  assert string.contains(other, "the gate refuses")
+  assert string.contains(stranger, "was not offered to you")
   let assert Ok([tools.Applied]) =
     project_host.route(handle, [accept("r~room~1")])
     as "the rule names this one"
   assert tells("r~room~1") == Ok(Nil)
-  assert result.is_error(tells("r~room~2"))
+  assert tells("r~room~1")
+    == Error(tools.NotPermitted("you have told the sender already"))
+  assert result.is_error(tells("r~room~3"))
+  let mode = fn(handle) {
+    json.to_string(ui_projects.board_body("p1", board(handle)))
+  }
+  assert string.contains(mode(handle), "\"mode\":\"limited\"")
+  stop(handle)
 
-  // Nobody can give a rule without names this mode while the project runs.
-  let other = start(with_room("relay-limited-unnamed", sharing))
-  assert result.is_error(project_host.set_mode(
-    other,
-    "asks",
-    model.Limited,
-    "owner",
-  ))
+  // The ledger keeps the mode, and without its names the rule would be for everybody.
+  let unnamed = project_sources.Rule(..limited, mode: model.Observe, from: [])
+  let sources = project_sources.Sources(..sources, rules: [unnamed])
+  let config =
+    project_host.Config(
+      ..config,
+      policy: project_host.Policy(..policy, sources:),
+    )
+  let handle = start(Rig(..rig, config:))
+  assert string.contains(mode(handle), "\"mode\":\"observe\"")
+  assert !string.contains(mode(handle), "\"mode\":\"limited\"")
+
+  // Nobody can give it this mode back while the project runs.
+  let assert Error(words) =
+    project_host.set_mode(handle, "reports", model.Limited, "owner")
+    as "the rule has no names"
+  assert string.contains(words, "`from`")
 }
 
 // With `replies = "allowed"` as well the answer goes at once, with its ruling

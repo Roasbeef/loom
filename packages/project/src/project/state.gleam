@@ -874,7 +874,13 @@ fn inferred_under(stored: TriggerRecord, rule: RuleId) -> Bool {
 }
 
 /// Whether a trigger opened, joined or reopened a ticket.
-fn reached_a_worker(fate: Fate) -> Bool {
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !state.reached_a_worker(state.Offered)
+/// ```
+pub fn reached_a_worker(fate: Fate) -> Bool {
   case fate {
     Decided(Accepted(_))
     | Decided(Attached(_))

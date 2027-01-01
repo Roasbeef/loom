@@ -198,6 +198,45 @@ pub fn limited_lets_a_day_have_five_test() {
 
   assert dict.size(opens(full, "g", 2 * day).tickets)
     == gate.max_limited_a_day + 1
+
+  // Joining a ticket takes a place as opening one does, by its thread or by the
+  // router's hand.
+  let joined =
+    run(opens(limited, "a", day), [
+      arrival(model.Trigger(..world.overheard("b", "th-a"), at_ms: day + 1)),
+    ])
+  assert fate_of(joined, "b") == state.Decided(state.Delivered(ticket_of("a")))
+  let attached =
+    run(comes(joined, "c", day + 2), [
+      event.Routed(
+        model.Routing(
+          trigger: TriggerId("c"),
+          kind: model.Attach(ticket_of("a")),
+          holds: [],
+          related: [],
+          prior_hand_back: None,
+          agent: None,
+        ),
+        None,
+      ),
+      event.RouterTurnEnded,
+    ])
+  let filled = opens(opens(attached, "d", day + 3), "e", day + 4)
+  assert dict.size(filled.tickets) == 3
+  let held = comes(filled, "f", day + 5)
+  assert fate_of(held, "f")
+    == state.Decided(state.Held(state.HeldByGate(gate.EnoughToday)))
+
+  // A message held on a ticket's own thread stays back when its worker is retried.
+  let waiting =
+    run(filled, [
+      arrival(model.Trigger(..world.overheard("h", "th-a"), at_ms: day + 6)),
+      event.AssignmentEnded(ticket_of("a"), 1, model.SessionCrashed),
+    ])
+  let #(retried, _) =
+    step(waiting, event.RetryRequested(ticket_of("a"), world_principal()))
+  assert ticket(retried, ticket_of("a")).inbox
+    == [TriggerId("a"), TriggerId("b")]
 }
 
 pub fn a_changed_policy_returns_auto_to_observe_test() {
