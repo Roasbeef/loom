@@ -317,6 +317,8 @@ pub type Request {
     token: BitArray,
     /// The state, already held by the executor's store.
     state: State,
+    /// What the tree may hold besides its last checkout.
+    ground: state_object.Ground,
   )
 
   /// `StateChunk`: one piece of a state, sent to the executor.

@@ -183,6 +183,9 @@ import tools/tool
 /// its own policy and never ask, so the refusal of the older version is what
 /// keeps a confined session off it.
 ///
+/// Version 10 added `StateApply.ground`, by which a project's routine gets the
+/// project's newest files and keeps its own (protocol-change/172).
+///
 /// `Attach` must keep the shape it had in version 2. It is the first
 /// message a peer of any version sends, and the host matches the term it
 /// receives against this module's constructors: an `Attach` of another arity
@@ -191,7 +194,7 @@ import tools/tool
 /// travels in a message sent after the version check has passed, as the MCP
 /// plan does. Every other message may change shape, because a peer of another
 /// version never gets past the attach to send it.
-pub const version = 9
+pub const version = 10
 
 /// The name an execution's ledger row is admitted under, in the column a tool
 /// call's row holds its tool name in. No tool is named this, so a row is known
@@ -887,9 +890,10 @@ pub type HostMessage(census) {
   /// `StateCapture` is. The executor unpacks the state into the workspace's
   /// repository under `refs/loom/in/<hash8>` and checks out the session's branch
   /// `loom/<session>` at the tip, in the scope's tree. Only a worktree-mode
-  /// workspace takes one. The tree must be one the session has not written yet,
-  /// because the apply replaces its checkout, so the orchestrator asks before
-  /// the session's first turn. A dirty state's snapshot commit is checked out as
+  /// workspace takes one. On `CleanGround` the tree must be one the session has
+  /// not written yet, because the apply replaces its checkout, so the
+  /// orchestrator asks before the session's first turn. On `KeptGround` the files
+  /// the session added stay (protocol-change/172). A dirty state's snapshot commit is checked out as
   /// it is. The answer is the commit the tree has checked out, which is the
   /// state's own tip, or why the workspace refused the state (a workspace in
   /// `shared` mode, a state the store lacks, a tree that holds changes), which
@@ -902,6 +906,7 @@ pub type HostMessage(census) {
     incarnation: Int,
     token: BitArray,
     state: state_object.State,
+    ground: state_object.Ground,
     reply: Subject(Result(String, Refusal)),
   )
 

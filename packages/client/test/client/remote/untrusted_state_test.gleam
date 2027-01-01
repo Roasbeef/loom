@@ -260,6 +260,7 @@ fn placed(
         incarnation: surface.incarnation(remote),
         token: surface.token(remote),
         state:,
+        ground: state_object.CleanGround,
         reply:,
       )
     })

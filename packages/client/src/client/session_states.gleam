@@ -112,6 +112,11 @@ pub type SessionStates {
     /// have taken its first turn; the executor cannot tell, so the function that
     /// builds this record refuses once the session has begun.
     apply: fn(State) -> Result(String, Failure),
+    /// Puts a state into the tree of a session that has already worked in it. The
+    /// files the session added stay and the repository's own are set to the
+    /// state's. Only a project's routine asks for it, between two runs
+    /// (protocol-change/172).
+    renew: fn(State) -> Result(String, Failure),
     /// Captures the session's workspace into a state in the executor's store, thin
     /// against `basis` when it is `Thin`, and answers its description. `None`
     /// means a committed-only capture found nothing beyond the basis.

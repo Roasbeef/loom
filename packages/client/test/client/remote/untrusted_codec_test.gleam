@@ -584,6 +584,14 @@ pub fn every_state_request_round_trips_test() {
     incarnation: 3,
     token: token(),
     state: state(),
+    ground: state_object.CleanGround,
+  ))
+  assert_request(untrusted_wire.StateApplyRequest(
+    session: "s1",
+    incarnation: 3,
+    token: token(),
+    state: state(),
+    ground: state_object.KeptGround,
   ))
 
   assert_request(untrusted_wire.StateChunkRequest(piece: piece()))
@@ -2836,7 +2844,7 @@ pub fn a_state_text_is_held_to_the_value_bound_test() {
       <> bit_array.base64_encode(token(), True)
       <> "\",\"state\":"
       <> json.to_string(json.String(text))
-      <> "}",
+      <> ",\"ground\":\"clean\"}",
     )
     |> untrusted_codec.decode_request
   }
