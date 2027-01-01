@@ -688,7 +688,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks a typed decision service first and leaves what it cannot place to the router session. It is the daemon's, not a project's. The service is Jev's own unless `[jev] service` is `local`, and Jev's own is a third party that receives the message text, so this is the owner's act and off by default. See [`[jev]`](#jev). |
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
 | `agent` | array of tables | none | at most 16 | The agents Jev may choose among for new work. See [`[[project.agent]]`](#projectagent). |
-| `lookup` | array of tables | none | at most eight tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
+| `lookup` | array of tables | none | at most sixteen tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
 
 ### Per-project settings
 
@@ -938,7 +938,7 @@ no MCP tool. Workers, helpers and routines don't get these.
 | --- | --- | --- | --- | --- |
 | `workspace` | string | required | an absolute path | The project's workspace, as `loom project show` prints it. |
 | `server` | string | required | an `[mcp.<name>]` of the file | The server that has the tools. |
-| `tools` | array of strings | required | 1 to 8 names, each once; eight for one project over all its tables | The tools, by the server's own names. The router calls each one `<server>_<tool>`. |
+| `tools` | array of strings | required | 1 to 16 names, each once; sixteen for one project over all its tables | The tools, by the server's own names. The router calls each one `<server>_<tool>`. |
 
 - **Name only tools that read.** Loom can't tell whether a tool writes. A stranger's message can lead
   the router to call one, so a tool that writes doesn't belong here. A credential for the server
