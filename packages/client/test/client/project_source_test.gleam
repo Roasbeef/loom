@@ -96,6 +96,7 @@ fn rule(name: String, literal: String) -> project_sources.Rule {
     [literal],
     model.ApprovalsNotGranted,
     [],
+    [],
   )
 }
 
@@ -2785,6 +2786,66 @@ pub fn a_room_is_answered_within_what_the_owner_shares_test() {
   let handle = start(rig)
   assert bridge_reads(handle, project_relay_outbox.start) == read
   assert result.is_error(answers(handle, "r~room~2", "And again."))
+}
+
+// Under `limited` the agent the owner named opens work with no verdict, and hears that
+// it did. Another agent's message with the same words does not, and neither does a
+// stranger's. What is opened carries the mandate of inferred work.
+pub fn a_limited_rule_lets_a_named_agent_open_work_test() {
+  let roomed =
+    with_room("relay-limited", fn(relay) {
+      project_sources.Relay(..sharing(relay), bots: ["build-agent", "other"])
+    })
+  let policy = roomed.config.policy
+  let limited =
+    project_sources.Rule(
+      ..rule("reports", "new report"),
+      source: "room",
+      mode: model.Limited,
+      from: ["build-agent"],
+    )
+  let sources = project_sources.Sources(..policy.sources, rules: [limited])
+  let config =
+    project_host.Config(
+      ..roomed.config,
+      policy: project_host.Policy(..policy, sources:),
+    )
+  let rig = Rig(..roomed, config:)
+  let handle = start(rig)
+
+  let _ = relayed(handle, said("1", "build-agent", "New report 12"))
+  let _ = relayed(handle, said("2", "other", "New report 12"))
+  let _ = relayed(handle, said("3", "mallory", "New report 12"))
+  let _ =
+    collect(rig, fn(seen) {
+      project_host.router_run_ended(handle, time(rig.clock) + 1000)
+      list.contains(router_got(seen), "r~room~2")
+    })
+
+  let tells = fn(subject) {
+    project_host.queue_reply(
+      handle,
+      tools.Reply(model.TriggerId(subject), tools.Acknowledge, "Work began."),
+    )
+  }
+  assert result.is_error(tells("r~room~1"))
+  let assert Ok([tools.Declined(_), tools.Declined(_)]) =
+    project_host.route(handle, [accept("r~room~2"), accept("r~room~3")])
+    as "the rule names neither of them"
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "the rule names this one"
+  assert tells("r~room~1") == Ok(Nil)
+  assert result.is_error(tells("r~room~2"))
+
+  // Nobody can give a rule without names this mode while the project runs.
+  let other = start(with_room("relay-limited-unnamed", sharing))
+  assert result.is_error(project_host.set_mode(
+    other,
+    "asks",
+    model.Limited,
+    "owner",
+  ))
 }
 
 // With `replies = "allowed"` as well the answer goes at once, with its ruling

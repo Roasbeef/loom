@@ -186,6 +186,29 @@ pub fn a_relay_table_that_could_be_misread_is_refused_test() {
   assert result.is_error(parse(github_table <> github_table))
 }
 
+// `limited` acts with no measurement behind it, so it is refused without the names it
+// is for, and then applies to nobody else.
+pub fn a_limited_rule_names_whom_it_is_for_test() {
+  let rule =
+    "[[rule]]\nname = \"reports\"\nsource = \"room\"\nmode = \"limited\"\nmatch = [\"report\"]\n"
+  assert result.is_error(parse(room_table <> rule))
+  let assert Ok(sources) =
+    parse(room_table <> rule <> "from = [\"build-agent\"]\n")
+    as "the rule has its names"
+  let matches = fn(name) {
+    project_sources.matching(
+      sources.rules,
+      "room",
+      model.ListedBot,
+      name,
+      "report 12",
+    )
+    |> option.is_some
+  }
+  assert matches("build-agent")
+  assert !matches("other")
+}
+
 pub fn a_rule_names_a_source_that_exists_and_goes_where_its_relay_goes_test() {
   let rule = fn(name: String, source: String) {
     "[[rule]]\nname = \""

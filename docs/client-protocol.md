@@ -1902,7 +1902,7 @@ engine's own spelling of a stage, and a client displays it and never derives it.
 | `projects.drop_routine` | no | `project`, `routine` (strings, required) | `projects.drop_routine` |
 | `projects.lookups` | yes | `project` (string, required), `tool` (string, optional) | `projects.lookups` |
 | `projects.accept_lookup` | no | `project`, `tool`, `digest` (strings, required) | `projects.accept_lookup` |
-| `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe` or `auto`) | `projects.set_mode` |
+| `projects.set_mode` | no | `project`, `rule` (strings, required), `mode` (`off`, `observe`, `auto` or `limited`) | `projects.set_mode` |
 | `projects.labels` | yes | `project`, `rule` (strings, required) | `projects.labels` |
 | `projects.label` | no | `project`, `trigger` (strings, required), `label` (`accept` or `reject`) | `projects.label` |
 | `projects.verdict` | no | `project`, `rule` (strings, required), `lane` (`replay` or `live`, optional, `replay` by default), `router` (`model` or `jev`, optional, the daemon's `[project] router` by default) | `projects.verdict` |

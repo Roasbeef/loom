@@ -53,6 +53,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import project/model
 
 /// The most bytes of a member's job, as the room's own rule has it.
 pub const max_job_bytes = 4000
@@ -619,7 +620,8 @@ pub fn sources_for(
     Relay(..relay_for(relay, team, place, member), workspace:)
   }
 
-  // A rule is for a source by its name, so it follows the relay to the new one.
+  // A rule is for a source by its name, so it follows the relay to the new one. One
+  // that is `limited` doesn't, or each member would have a day of its own to spend.
   case found {
     Error(Nil) -> Sources(..sources, github: None, relays: [], rules: [])
     Ok(relay) ->
@@ -628,7 +630,7 @@ pub fn sources_for(
         github: None,
         relays: [relay],
         rules: list.filter(sources.rules, fn(rule) {
-            rule.source == team.source
+            rule.source == team.source && rule.mode != model.Limited
           })
           |> list.map(fn(rule) {
             project_sources.Rule(..rule, source: relay.name)
@@ -650,8 +652,22 @@ fn relay_for(relay: Relay, team: Team, place: Int, member: Member) -> Relay {
     name: relay_name(team.id, place),
     account: member.name,
     bots: list.unique([team.proposer, ..list.append(others, relay.bots)]),
+    starts: member_starts(relay.starts),
     team_size: 0,
   )
+}
+
+/// What a member may start. It hears its proposer and its teammates all day, so
+/// `open` would let each member's message lead to the next one's thread.
+fn member_starts(
+  starts: project_sources.RelayStarts,
+) -> project_sources.RelayStarts {
+  case starts {
+    project_sources.StartsOpen -> project_sources.StartsGo
+    project_sources.StartsGo
+    | project_sources.StartsWait
+    | project_sources.StartsNothing -> starts
+  }
 }
 
 /// The name of a member's relay.

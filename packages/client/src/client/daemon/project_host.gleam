@@ -5287,18 +5287,28 @@ fn say_now(
 
 /// Whether a reply is an acknowledgement of a trigger the project admitted
 /// only by inference. Clarifying and declining stay open, because they tell a
-/// person something they need.
+/// person something they need, and so does telling a sender whom the owner lets the
+/// router answer that their message became work: nothing else can answer it then.
 fn acknowledges_inferred_work(
   stored: state.TriggerRecord,
   purpose: tools.Purpose,
 ) -> Bool {
   case purpose, stored.admission {
-    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) -> True
+    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) ->
+      !{ asking.invited(stored.trigger) && became_work(stored.fate) }
     tools.Acknowledge, _
     | tools.Clarify, _
     | tools.Decline, _
     | tools.Answer, _
     -> False
+  }
+}
+
+/// Whether the router opened a ticket for a message.
+fn became_work(fate: state.Fate) -> Bool {
+  case fate {
+    state.Decided(state.Accepted(_)) -> True
+    state.Decided(_) | state.Awaiting | state.Offered -> False
   }
 }
 
@@ -9960,6 +9970,8 @@ fn refusal_text(refusal: Refusal) -> String {
       "message " <> trigger.value <> " was not offered to you"
     event.TriggerNotAdmitted(trigger:) ->
       "message " <> trigger.value <> " was not admitted by the gate"
+    event.AcceptRefused(gate.EnoughToday) ->
+      "as many of these messages as one day may have went to a worker already, so this one can't; the owner can still ask for the work"
     event.AcceptRefused(..) -> "the gate refuses to accept that message"
     event.NotAPersonsMessage(trigger:) ->
       "message " <> trigger.value <> " is not a person's explicit message"
@@ -10762,7 +10774,7 @@ fn requeue_now(
 
 // --- sources and rules -------------------------------------------------------
 
-/// A person's mode for one rule: `off`, `observe` or `auto`. The engine is the
+/// A person's mode for one rule: `off`, `observe`, `auto` or `limited`. The engine is the
 /// authority on `auto`, which it refuses without a current passing verdict for
 /// the rule's source and rule, measured under the policy version, router prompt
 /// and model in force. The refusal says which of those is missing.
@@ -10916,10 +10928,14 @@ fn set_mode_now(
 ) -> #(Host, Result(Nil, String)) {
   let known =
     list.find(host.config.policy.sources.rules, fn(each) { each.name == rule })
+    |> result.map_error(fn(_) { "there is no rule " <> rule })
+    |> result.try(fn(found) {
+      project_sources.may_be(found, mode) |> result.replace(found)
+    })
 
   // Only a rule the owner configured has a mode to set.
   case known {
-    Error(Nil) -> #(host, Error("there is no rule " <> rule))
+    Error(words) -> #(host, Error(words))
     Ok(found) -> {
       let source = model.SourceId(found.source)
 
@@ -11408,6 +11424,7 @@ fn mode_word(mode: model.Mode) -> String {
     model.Off -> "off"
     model.Observe -> "observe"
     model.Auto -> "auto"
+    model.Limited -> "limited"
   }
 }
 
@@ -11441,7 +11458,8 @@ fn first_mode(
   // verdict. Without one it starts as `observe`, and the log says so.
   case mode {
     model.Off -> host
-    model.Observe -> committed_or_same(host, event.ModeSet(source, rule, mode))
+    model.Observe | model.Limited ->
+      committed_or_same(host, event.ModeSet(source, rule, mode))
     model.Auto ->
       case commit(host, event.ModeSet(source, rule, model.Auto)) {
         Ok(next) -> next

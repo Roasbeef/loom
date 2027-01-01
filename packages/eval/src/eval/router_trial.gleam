@@ -491,6 +491,7 @@ fn for_strangers(sharing: Sharing) -> project_sources.Rule {
     matches: [""],
     approvals: model.ApprovalsNotGranted,
     senders: [model.Unlisted],
+    from: [],
   )
 }
 

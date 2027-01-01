@@ -1,0 +1,74 @@
+# protocol-change/169: a named sender may start a few workers a day
+
+**Status**: PROPOSED 2027-01-01.
+**Affects**: `[[project.rule]]` by one more `mode`, `limited`, and one key, `from`;
+`projects.set_mode` by the same word; the stored event `mode_set` and a snapshot's modes by it, and
+a snapshot's holds by the word `enough_today`; the router's text (`loom-router-40`), and when its
+`acknowledge` is taken. No Part 1 interface changes.
+**Raised by**: owners whose project listens to a program that reports what came in, such as failed
+jobs or incoming reports, and who want a worker on the ones that deserve it.
+**Builds on**: [106](106-project-mode.md), whose modes and verdicts these are,
+[158](158-answers-to-teammates.md) and [168](168-starts-after-reading.md).
+
+## Problem
+
+A message from an agent is inferred work. It becomes a ticket only under a rule in `auto`, and `auto`
+needs a verdict over thirty triggers that the owner labelled. That is right for a stream of
+comments. An owner whose program reports a few things a week would label for months.
+
+The only other way is to list the program in `allow`. Then it is a person: its work is explicit, its
+worker has the owner's network policy and may ask for approvals, what it makes may be published, and
+nothing bounds how much it asks for.
+
+## Considered
+
+### `auto` with the verdict waived (rejected)
+
+It removes the measurement and puts nothing in its place. Whoever can make the program speak could
+start workers without end.
+
+### The program as a person, with a limit (rejected)
+
+The limit is the smaller half. Inferred work is what keeps a worker that reads a stranger's words
+from the network, from approvals and from publishing.
+
+### The limit as a number in the table (left for later)
+
+A fixed one can't be set to a hundred by mistake. If five is wrong for somebody, the key can come.
+
+## Decision
+
+**`mode = "limited"`** lets the router accept what the rule matches, with no verdict. In the 24
+hours before a message, at most five of the rule's messages may have reached a worker, whether they
+opened a ticket, joined one or reopened one. The engine counts them from its own record by the
+host's clock, so a restart or a replay does not start the day again. Past five the message can
+still be answered, and the owner can still ask for the work.
+
+**`from`** names the senders a rule is for, exactly as the source names them. A rule may have it in any
+mode, and `limited` is refused without it, in the file and through `projects.set_mode`.
+
+**The work stays inferred.** Its worker has no network and no approvals unless the rule grants them, it can't
+join a ticket a person asked for, and a person publishes what it makes.
+
+**A team's members don't get the rule.** Each would have a day of its own. For the same reason a
+member's relay has `allowed` where its proposer's has `open` (168).
+
+**The sender hears of it.** `acknowledge` was refused for all inferred work, because nobody had
+asked by name. It is now taken for a message that the owner lets the router answer and that became
+a ticket. An answer would settle the message and leave no work.
+
+## What it costs
+
+- The router decides which messages deserve a worker, and a stranger's words may be behind the
+  message. The count, the jail and the missing publish bound what a wrong decision does. They
+  don't make it right.
+- Five bounds how many workers start, and not what one of them spends.
+- A flood uses up the day, and a real message after it waits for the owner.
+- A build from before this one refuses a ledger with the mode in it, and a file with the key.
+
+## Tests
+
+`engine_test` and `tables_test`: the fifth, the sixth, the next day and the gate's table. The
+model-based test draws the mode with the others. `project_relay_test`: the table.
+`project_source_test`: a named agent, another agent and a stranger say the same words.
+`project_team_test`: a member gets neither.

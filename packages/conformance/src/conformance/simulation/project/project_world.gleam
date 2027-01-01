@@ -348,6 +348,7 @@ fn matching_all(name: String, source: String) -> project_sources.Rule {
     matches: ["please"],
     approvals: model.ApprovalsNotGranted,
     senders: [],
+    from: [],
   )
 }
 
