@@ -655,9 +655,12 @@ under `refs/loom/in/<hash8>`, and the scope's branch `loom/<session>` is checked
 at the tip in the scope's fresh worktree. Only a worktree-mode workspace takes one,
 and a `shared` workspace is refused with a reason that names the mode. A dirty
 state's snapshot commit is checked out as it is, so the child sees the sender's
-uncommitted work as committed content. The tree must be one the session has not
-written yet, and nothing in the host enforces that: the orchestrator side must not
-send a `StateApply` after the session's first turn. A tree that already contains the
+uncommitted work as committed content. `StateApply` says what the tree may hold
+(`state_object.Ground`). On `CleanGround` it must be one the session has not written
+yet, and nothing in the host enforces that: the orchestrator side must not send one
+after the session's first turn. `KeptGround` is for a project's routine, whose session
+keeps its tree between runs (protocol-change/172): the files it added stay and the
+repository's own are set to the state's. On clean ground a tree that already contains the
 tip is answered with the tip and left alone, so a resend is harmless. The apply's run
 is not cancelled when the requester goes away, as an ordinary run is not, so an
 orchestrator that vanishes mid-checkout leaves a whole tree and the resend finds the

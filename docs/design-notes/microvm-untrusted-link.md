@@ -253,7 +253,7 @@ What the daemon needs, read from the code:
   `untrusted_link.name_for(name)`.
 - `remote/workspace.candidate` sends an untrusted row to the link's name and
   never needs distribution (`client/remote/workspace.gleam:740` (`candidate`),
-  `client/remote/workspace.gleam:1171` (`untrusted_candidate`)).
+  `client/remote/workspace.gleam:1183` (`untrusted_candidate`)).
 
 ### The guest side
 

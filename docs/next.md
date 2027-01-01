@@ -44,6 +44,11 @@ A program can also ask a model one question with a typed answer (`cap/infer`,
 protocol-change/162), in a session's `code_mode` and in a routine whose owner allowed
 agents. No run has measured how often `summarize` models answer outside the shape.
 
+A daemon that runs no project work itself runs its routines where its workers run
+(protocol-change/172), in a worktree each keeps. Left: such a routine has no network, because
+an executor can't be told which hosts were approved, and no shipped test starts two daemons
+and a routine.
+
 Step ten is protocol-change/165: `[[project.lookup]]` names read-only tools of an MCP server that
 the router may call (`client/project_lookup`, `client/project_lookup_tools`). Left: the web page does
 not show a tool that waits for the owner, the MCP library drops a tool's annotations, so one that says
