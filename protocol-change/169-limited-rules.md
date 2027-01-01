@@ -46,8 +46,9 @@ still be answered, and the owner can still ask for the work.
 
 **`from`** names the senders a rule is for, exactly as the source names them. A rule may have it in any
 mode, and `limited` is refused without it, in the file and through `projects.set_mode`. A rule whose names are taken out of the file returns to
-`observe`, or its ledger's `limited` would be for everybody. As with every mode, a new `mode` in the
-file does not change one the ledger has: `off` does, and so does taking the rule out.
+`observe`, or its ledger's `limited` would be for everybody. As with every mode, one
+that the ledger has is kept whatever the file's `mode` says now, `off` included: change it with
+`loom project mode`, or take the rule out of the file.
 
 **The work stays inferred.** Its worker has no network and no approvals unless the rule grants them, it can't
 join a ticket a person asked for, and a person publishes what it makes.
@@ -57,7 +58,8 @@ member's relay has `allowed` where its proposer's has `open` (168).
 
 **The sender hears of it.** `acknowledge` was refused for all inferred work, because nobody had
 asked by name. It is now taken for a message that the owner lets the router answer and that became
-a ticket, once for each, under any mode. An answer would settle the message and leave no work.
+a ticket, once for each while the host
+remembers its reply (the newest hundred), under any mode. An answer would settle the message and leave no work.
 
 **A retry gives a new worker only what the last one could have had.** On an inferred ticket it used
 to get every message of the thread from a listed sender, those that were held back included.
