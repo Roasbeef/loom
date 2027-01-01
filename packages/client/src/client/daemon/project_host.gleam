@@ -8942,6 +8942,8 @@ fn resting(host: Host, id: String) -> Result(project_news.Resting, Nil) {
     check: dict.get(host.checks, id)
       |> option.from_result
       |> option.map(fn(check) { check.outcome }),
+    askers: news.askers(host.engine, ticket.id)
+      |> list.map(fn(id) { id.value }),
   )
 }
 

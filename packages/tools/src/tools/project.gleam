@@ -1259,7 +1259,9 @@ fn reply_tool(reply: fn(Ctx, Reply) -> Result(Nil, Refusal)) -> Tool {
       <> " characters. The owner reads theirs in the project. Anybody else's is "
       <> "posted where they asked, may wait for the owner to send it, and holds "
       <> "only what `sharing` lets you tell them. While a post of the owner's is "
-      <> "in front of you, you may answer such a message again. Read what an "
+      <> "in front of you, you may answer such a message again, and when the "
+      <> "project tells you that work came to rest, the messages it names as "
+      <> "answerable, once each. Read what an "
       <> "answer rests on before you give it, and say when that does not tell "
       <> "you.",
     prompt_snippet: Some(

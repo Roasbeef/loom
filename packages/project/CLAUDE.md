@@ -198,7 +198,10 @@ it is pinned for release.
   `answer-loop`, reached by the `talk` script). The next is `Held(HeldByAnswers)`, or
   refused as `AnsweredEnough` when it is already offered.
 - **A settled message is answered again only on the owner's word**, which is a post of
-  theirs in the offered batch (`asking.owner_has_the_floor`).
+  theirs in the offered batch (`asking.owner_has_the_floor`). One that became work is
+  answered only in a turn about its ticket: `news.askers` names the newest of each thread,
+  and `news.report` takes one answer each and changes neither message nor ticket
+  (protocol-change/171, statem tag `report`, reached by the `ask_for_work` script).
 - **Slots.** `max_workers` general slots plus one reserved for a ticket whose
   demand is `ByPerson`. `schedule.run` is the only place an assignment is
   made, and it skips withdrawn and ended tickets.

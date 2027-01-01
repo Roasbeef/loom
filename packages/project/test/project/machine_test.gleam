@@ -799,15 +799,18 @@ fn check_step(
 
 // An answer settles its message and does nothing else. The message is a post of
 // the owner's that is on the table, or one that its source lets the router answer.
-// That one is on the table too, or the owner's post is.
+// That one is on the table too, or the owner's post is. The third kind asked for
+// work that the router was just told of, which `check_report` looks at.
 fn check_answer(
   sut: Sut,
   incoming: Event,
   next: State,
   effects: List(Effect),
 ) -> Result(Nil, statem.Violation) {
-  case incoming {
-    event.RoutedAnswer(trigger) -> {
+  case incoming, work_of(sut.state, incoming) {
+    event.RoutedAnswer(trigger), Some(ticket) ->
+      check_report(sut, trigger, ticket, next, effects)
+    event.RoutedAnswer(trigger), None -> {
       let owner_there =
         list.any(sut.state.offered, is_owners_post(sut.state, _))
       let allowed = case state.record(sut.state, trigger) {
@@ -839,8 +842,62 @@ fn check_answer(
         detail: "a thread took a fourth answer to agents with no person in it",
       )
     }
-    _ -> Ok(Nil)
+    _, _ -> Ok(Nil)
   }
+}
+
+// The ticket that the message an event answers became work of.
+fn work_of(before: State, incoming: Event) -> Option(TicketId) {
+  case incoming {
+    event.RoutedAnswer(trigger) ->
+      case state.record(before, trigger) {
+        Ok(stored) ->
+          case stored.fate {
+            state.Decided(state.Accepted(ticket:))
+            | state.Decided(state.Attached(ticket:))
+            | state.Decided(state.Resumed(ticket:)) -> Some(ticket)
+            state.Decided(_) | state.Offered | state.Awaiting -> None
+          }
+        Error(_) -> None
+      }
+    _ -> None
+  }
+}
+
+// An answer to somebody whose message became work follows a wake that named the
+// ticket, in the same turn, once for the message. It changes neither the message
+// nor the ticket. The turn is read from the log.
+fn check_report(
+  sut: Sut,
+  trigger: TriggerId,
+  ticket: TicketId,
+  next: State,
+  effects: List(Effect),
+) -> Result(Nil, statem.Violation) {
+  let may_be_told =
+    state.record(sut.state, trigger)
+    |> result.map(fn(stored) { may_ask(stored.trigger.inputs) })
+    |> result.unwrap(False)
+  let turn =
+    list.take_while(sut.log, fn(past) { past != event.RouterTurnEnded })
+  let woken =
+    list.any(turn, fn(past) {
+      case past {
+        event.RouterTold(_, tickets) -> list.contains(tickets, ticket)
+        _ -> False
+      }
+    })
+
+  holds(
+    ok: may_be_told
+      && woken
+      && !list.contains(turn, event.RoutedAnswer(trigger))
+      && effects == []
+      && next.tickets == sut.state.tickets
+      && next.triggers == sut.state.triggers,
+    tag: "report",
+    detail: "somebody was told of work twice, unasked, or outside the turn about it",
+  )
 }
 
 // Whether a listed person or agent said it to the project over a source that
@@ -897,7 +954,9 @@ fn answers_to_agents(sut: Sut, trigger: TriggerId) -> Int {
   case sender(trigger) {
     Ok(model.ListedBot) ->
       list.count(recent, fn(id) {
-        sender(id) == Ok(model.ListedBot) && list.contains(answered, id)
+        sender(id) == Ok(model.ListedBot)
+        && list.contains(answered, id)
+        && work_of(sut.state, event.RoutedAnswer(id)) == None
       })
     Ok(_) | Error(_) -> 0
   }
@@ -1820,6 +1879,96 @@ pub fn agents_that_answer_each_other_come_to_rest_test() {
     Ok(Nil) -> Nil
     Error(failure) -> panic as statem.report(failure, describe)
   }
+}
+
+// People and an agent ask for work in two threads, and a worker that stops is
+// reported to them. Random events seldom get that far, so the same invariants run
+// over this script too.
+fn ask_for_work(current: State) -> Generator(Event) {
+  let fresh = "w" <> int.to_string(dict.size(current.triggers))
+  let asked =
+    qcheck.map(pool("th", 2), fn(thread) {
+      event.TriggerArrived(
+        world.asking(fresh, thread, "pat", model.Person),
+        world.bot,
+      )
+    })
+  let onto = case current.order {
+    [] -> qcheck.return(model.Accept(model.title("t")))
+    [_, ..] ->
+      qcheck.from_weighted_generators(
+        #(1, qcheck.return(model.Accept(model.title("t")))),
+        [#(3, qcheck.map(gen.one_of(current.order), model.Attach))],
+      )
+  }
+  let routes = case current.offered {
+    [] -> asked
+    [_, ..] as offered ->
+      qcheck.map2(gen.one_of(offered), onto, fn(id, kind) {
+        route(id, kind, None)
+      })
+  }
+  let works = case current.order {
+    [] -> asked
+    [_, ..] as tickets ->
+      qcheck.map2(
+        gen.one_of(tickets),
+        gen.one_of([model.Waiting(model.NoQuestion), model.Progress]),
+        fn(ticket, status) { event.Reported(ticket, 1, status, model.NoHead) },
+      )
+  }
+  let lives = case current.order {
+    [] -> asked
+    [_, ..] as tickets ->
+      qcheck.map(gen.one_of(tickets), event.AssignmentLive(_, 1))
+  }
+
+  // Any message may be tried, and one that waits to be told more often.
+  let askers = list.flat_map(news.telling(current), news.askers(current, _))
+  let reports = case askers {
+    [] -> trigger_ids(current)
+    [_, ..] ->
+      gen.one_of(list.flatten([askers, askers, dict.keys(current.triggers)]))
+  }
+
+  qcheck.from_weighted_generators(#(2, asked), [
+    #(6, routes),
+    #(3, lives),
+    #(6, works),
+    #(5, wakes(current)),
+    #(6, qcheck.map(reports, event.RoutedAnswer)),
+    #(2, qcheck.return(event.RouterTurnEnded)),
+  ])
+}
+
+pub fn whoever_asked_for_work_is_told_once_a_turn_test() {
+  let asking = statem.Spec(..spec(), command: ask_for_work)
+  case statem.check(asking, config()) {
+    Ok(Nil) -> Nil
+    Error(failure) -> panic as statem.report(failure, describe)
+  }
+
+  // The script has to get there, and as far as two threads told in one turn.
+  let most =
+    list.map(counted(1000), fn(run) {
+      statem.commands(asking, config(), run)
+      |> list.fold(#(project_state(), 0), fn(acc, incoming) {
+        let #(current, most) = acc
+        case engine.apply(current, incoming) {
+          Ok(#(next, _)) -> #(next, int.max(most, told_now(next)))
+          Error(_) -> acc
+        }
+      })
+      |> fn(acc) { acc.1 }
+    })
+  assert list.any(most, fn(count) { count == 1 })
+  assert list.any(most, fn(count) { count > 1 })
+}
+
+// How many messages the router has answered in a turn about their work.
+fn told_now(current: State) -> Int {
+  option.map(current.news, fn(kept) { list.length(kept.reported) })
+  |> option.unwrap(0)
 }
 
 // The generator must reach the states the invariants are about, or the check

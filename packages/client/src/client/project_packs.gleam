@@ -34,7 +34,7 @@ import prompt/default
 
 /// The version of the router's pack. It is what tells a router made by an
 /// earlier build that its prompt and tools are out of date.
-pub const router_version = "loom-router-40"
+pub const router_version = "loom-router-41"
 
 /// The router's pack.
 ///
@@ -279,8 +279,13 @@ does not mean that its work has started.
 
 A message whose source is `project` tells you that work came to rest on some
 tickets. It is no candidate and there is nothing to route. Read what a ticket
-came to, with `conversation:ID` and `diff:ID` where its card is not enough, and
-do the first of these that fits:
+came to, with `conversation:ID` and `diff:ID` where its card is not enough.
+
+When a line says you may answer a message, somebody waits to hear what came of
+it. `reply` to that id with `answer`, once: what was found or done, what shows it
+and what is still open, within `may_share`. Skip it only if you send the worker on.
+
+Then do the first of these that fits:
 
 1. Its worker asks something the owner's own words settle, or needs to know
    something another ticket found: tell it with `ticket`.

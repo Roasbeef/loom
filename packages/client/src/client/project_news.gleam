@@ -45,6 +45,9 @@ pub type Resting {
     /// What the host's latest check of it came to: `passed`, `failed` or
     /// `unfinished`.
     check: Option(String),
+    /// The ids of the messages that asked for it and that the router may answer
+    /// with what it came to.
+    askers: List(String),
   )
 }
 
@@ -76,6 +79,12 @@ fn line(resting: Resting) -> String {
     None -> ""
   }
 
+  // An id is the host's own, and no text of the message comes with it.
+  let answerable = case resting.askers {
+    [] -> ""
+    [_, ..] as ids -> "\n  You may answer " <> string.join(ids, ", ") <> "."
+  }
+
   "- "
   <> resting.ticket.value
   <> " \""
@@ -84,6 +93,7 @@ fn line(resting: Resting) -> String {
   <> words(resting.stage)
   <> checked
   <> asked
+  <> answerable
 }
 
 /// Where a ticket stands, as a router needs to hear it.

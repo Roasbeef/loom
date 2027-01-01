@@ -2183,6 +2183,79 @@ pub fn a_settled_message_is_answered_again_on_the_owners_word_test() {
     == Error(event.NotOffered(TriggerId("p2")))
 }
 
+// Whoever asked for work hears nothing of it unless the router writes to them. It
+// may when it is told that the work came to rest, once each time and to each
+// thread, and the message stays the ticket's.
+pub fn who_asked_for_work_is_told_what_came_of_it_test() {
+  let ticket = ticket_of("p1")
+  let attach =
+    model.Routing(TriggerId("p2"), model.Attach(ticket), [], [], None, None)
+  let working =
+    run(fresh(), [
+      event.RouterHears,
+      arrival(world.asking("p1", "th", "ada", model.Person)),
+      accept("p1"),
+      event.RouterTurnEnded,
+      event.AssignmentLive(ticket, 1),
+    ])
+  assert engine.apply(working, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  let stopped =
+    run(working, [
+      event.Reported(ticket, 1, Waiting(Asking(4)), model.NoHead),
+    ])
+  assert news.askers(stopped, ticket) == []
+  assert engine.apply(stopped, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  // The wake opens it, and one answer closes it again.
+  let woken = run(stopped, [event.RouterTold(0, [ticket])])
+  assert news.askers(woken, ticket) == [TriggerId("p1")]
+  let #(told, effects) = step(woken, answer("p1"))
+  assert effects == []
+  assert told.tickets == woken.tickets
+  assert fate_of(told, "p1") == state.Decided(state.Accepted(ticket))
+  assert news.askers(told, ticket) == []
+  assert engine.apply(told, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+  assert engine.apply(run(woken, [event.RouterTurnEnded]), answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  // A later message of the thread that joined the work is the one to answer, and
+  // an answer to it doesn't bring the first one back.
+  let joined =
+    run(stopped, [
+      arrival(world.asking("p2", "th", "ada", model.Person)),
+      event.Routed(attach, None),
+      event.RouterTurnEnded,
+      event.Reported(ticket, 1, Waiting(Asking(5)), model.NoHead),
+      event.RouterTold(0, [ticket]),
+    ])
+  assert news.askers(joined, ticket) == [TriggerId("p2")]
+  assert news.askers(run(joined, [answer("p2")]), ticket) == []
+}
+
+// A message that its source does not let the router answer stays unanswered, also
+// when its work came to rest.
+pub fn a_sender_who_may_not_be_told_is_no_asker_test() {
+  let ticket = ticket_of("p1")
+  let woken =
+    run(fresh(), [
+      event.RouterHears,
+      arrival(world.addressed("p1", "th", "pat")),
+      accept("p1"),
+      event.RouterTurnEnded,
+      event.AssignmentLive(ticket, 1),
+      event.Reported(ticket, 1, Waiting(Asking(4)), model.NoHead),
+      event.RouterTold(0, [ticket]),
+    ])
+  assert news.telling(woken) == [ticket]
+  assert news.askers(woken, ticket) == []
+  assert engine.apply(woken, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+}
+
 // A question in the thread of a ticket goes to the router and not to the worker,
 // which could not reply. The router can still hand it on.
 pub fn a_question_in_a_tickets_thread_goes_to_the_router_test() {

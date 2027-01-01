@@ -471,7 +471,7 @@ flowchart TD
 
 - **No authority.** The gate does not read `answers`. An agent's question is offered without a rule, and `route.authorize` still refuses to make work of it.
 - **The loop ends.** `room_left` counts the agents' messages answered in a thread since a person's last one, and stops at `max_unattended`. The count is a function of the thread, so a replay finds the same.
-- **A later answer.** `answer_settled` takes one for a message off the table only while a post of the owner's is on it.
+- **A later answer.** `answer_settled` takes one for a message off the table only while a post of the owner's is on it. A message that became work is the exception (protocol-change/171): a wake about its ticket opens it to one answer, which `news.report` counts in `news.reported` and the wake's text offers by id. The newest message of each thread is the one, and it stays the ticket's.
 - **Threads of tickets.** `follow_or_route` sends a message that may be answered to the router and not to the ticket's worker, which can't reply.
 - **Jev.** `candidates_under` leaves such a message out, so the router decides it.
 - **Checks.** `machine_test` runs the engine's rules over random events and over a script of agents that only ask. The project simulation asks from a room whose `share` comes and goes with each restart, and requires each answer to have its words in the ledger, a listed asker, and a table that allowed it.

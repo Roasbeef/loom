@@ -2789,6 +2789,52 @@ pub fn a_room_is_answered_within_what_the_owner_shares_test() {
   assert result.is_error(answers(handle, "r~room~2", "And again."))
 }
 
+// Somebody's message opened work and the work came to rest. The router is told,
+// with the message it may answer, and its answer goes where they asked. The
+// message stays the ticket's, so nothing beside the answer is posted.
+pub fn whoever_asked_hears_what_the_work_came_to_test() {
+  let rig =
+    with_room("relay-result", fn(relay) {
+      project_sources.Relay(
+        ..sharing(relay),
+        replies: project_sources.RepliesGoToListed,
+      )
+    })
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "find out why the parser fails"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "ada may ask for work"
+  let worker = "session-project:p1:t-r_5f_7e_5f_room_5f_7e_5f_1:1"
+  let _ = collect(rig, fn(seen) { worker_got(seen, worker) != [] })
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  let before = bridge_reads(handle, project_relay_outbox.start)
+
+  // Nobody asks the router for this: the worker stops, and that is all.
+  let assert Ok(Nil) =
+    project_host.report(handle, worker, tools.WorkerReport(tools.Blocked, None))
+    as "the worker reports"
+  let woken =
+    collect(rig, fn(seen) { worker_got(seen, "router-1") |> list.any(is_news) })
+  let assert Ok(#(_, _, text)) =
+    worker_got(woken, "router-1") |> list.find(is_news)
+    as "the router is told"
+  assert string.contains(text, "You may answer r~room~1.")
+
+  assert answers(handle, "r~room~1", "It lacks a case.") == Ok(Nil)
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  let read = bridge_reads(handle, project_relay_outbox.start)
+  assert list.drop(contents(read), list.length(before))
+    == [#("1", project_relay_outbox.Reply("answer", "It lacks a case."))]
+  stop(handle)
+  assert bridge_reads(start(rig), project_relay_outbox.start) == read
+}
+
+fn is_news(got: #(String, String, String)) -> Bool {
+  got.1 == "project"
+}
+
 // Under `limited` the agent the owner named opens work with no verdict, and hears that
 // it did. Another agent's message with the same words does not, and neither does a
 // stranger's. What is opened carries the mandate of inferred work.

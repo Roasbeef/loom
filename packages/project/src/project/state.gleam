@@ -336,6 +336,8 @@ pub type News {
     waiting: List(TicketId),
     /// The tickets the router's turn is about. Empty for a turn over candidates.
     telling: List(TicketId),
+    /// The messages it has answered in this turn with what their work came to.
+    reported: List(TriggerId),
     /// When the router was woken, within the last hour, newest first.
     told_ms: List(Int),
     /// When it wrote to the owner, within the last hour, newest first.
