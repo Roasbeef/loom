@@ -53,8 +53,10 @@ that the ledger has is kept whatever the file's `mode` says now, `off` included:
 **The work stays inferred.** Its worker has no network and no approvals unless the rule grants them, it can't
 join a ticket a person asked for, and a person publishes what it makes.
 
-**The work has an allowance.** All workers of such a ticket together may use 3,000,000 tokens, read
-from the cache or not, and be at work for an hour. The host looks every ten seconds at what each
+**The work has an allowance.** All workers of such a ticket together may use 3,000,000 tokens and be
+at work for an hour. Ten tokens read from the provider's cache count as one: each call reads all
+that came before it, so a run of a hundred calls read 16 million from the cache and had half a
+million of its own. The host looks every ten seconds at what each
 session's own file says was used. Past either bound the worker fails with the reason, its session is
 stopped, and the ticket waits for a person. Neither a retry nor a message of the sender's or the
 router's starts another. A message of somebody who may ask for work lifts the allowance, because

@@ -95,6 +95,7 @@ import client/worktrees.{type Worktrees}
 import core/agency_limits
 import core/ids
 import core/json
+import core/message
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -106,6 +107,7 @@ import gleam/string
 import gleam_mcp/json as mcp_json
 import gleam_mcp/protocol as mcp_protocol
 import host/bootstrap
+import project/gate
 import project/model
 import project/policy as project_policy
 import simplifile
@@ -840,23 +842,42 @@ fn tokens_of(env: Env, project: String) -> Result(Int, String) {
 }
 
 /// The tokens one saved session used, what came from a provider's cache included.
-/// The read takes no lease, so it does not hold up a session that is running.
 fn session_tokens(
   registry: manager.Manager(serve.Resident),
   session: String,
 ) -> Result(Int, Nil) {
+  use used <- result.map(session_usage(registry, session))
+  used.input + used.output + used.cache_read + used.cache_write
+}
+
+/// What one saved session's tokens count toward the allowance of work that nobody
+/// asked for, where the cache weighs less.
+fn session_charge(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Int, Nil) {
+  use used <- result.map(session_usage(registry, session))
+  gate.charged(
+    fresh: used.input + used.output + used.cache_write,
+    cached: used.cache_read,
+  )
+}
+
+/// What one saved session used. The read takes no lease, so it does not hold up a
+/// session that is running.
+fn session_usage(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(message.Usage, Nil) {
   use view <- result.try(
     manager.get(registry, session) |> result.replace_error(Nil),
   )
   use id <- result.try(
     ids.parse_session_id(session) |> result.replace_error(Nil),
   )
-  use used <- result.map(
-    sqlite.usage_at(path: view.registration.path, session: id)
-    |> result.replace_error(Nil),
-  )
 
-  used.input + used.output + used.cache_read + used.cache_write
+  sqlite.usage_at(path: view.registration.path, session: id)
+  |> result.replace_error(Nil)
 }
 
 /// Takes a team that a relay brought, once the owner's own program says that the owner
@@ -1115,7 +1136,7 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     open_session: fn(session) { open_and_wait(env.registry, session) },
     stop_session: fn(session) { stop_one(env.registry, session) },
     used_by: fn(session) {
-      session_tokens(env.registry, session)
+      session_charge(env.registry, session)
       |> result.replace_error("its session's file can't be read")
     },
     release_worktree: fn(request) {

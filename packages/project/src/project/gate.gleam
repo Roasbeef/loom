@@ -149,9 +149,26 @@ pub const max_limited_a_day: Int = 5
 
 /// The most tokens the workers of one ticket may use, all of them together, when
 /// the ticket began as inferred work of a rule without a verdict. Everything counts
-/// that went to the model or came from it, what the provider read from its cache
-/// included, because a day's count alone does not say what a stranger's message costs.
+/// that went to the model or came from it, as `charged` weighs it, because a day's
+/// count alone does not say what a stranger's message costs.
 pub const max_limited_tokens: Int = 3_000_000
+
+/// How many tokens read from a provider's cache count as one that was not.
+const cached_per_token: Int = 10
+
+/// What a session's tokens count toward `max_limited_tokens`. Every call of a long
+/// run reads all that came before it from the cache, so those tokens grow with the
+/// square of the run and would be nearly all of the count, at a small part of the
+/// price. They count a tenth, rounded up, and so never nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert gate.charged(fresh: 100, cached: 1001) == 201
+/// ```
+pub fn charged(fresh fresh: Int, cached cached: Int) -> Int {
+  fresh + { cached + cached_per_token - 1 } / cached_per_token
+}
 
 /// The longest those workers may be at work, in milliseconds. It is the bound for a
 /// provider that does not say what was used.

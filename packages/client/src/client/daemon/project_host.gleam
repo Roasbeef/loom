@@ -169,8 +169,8 @@ pub type Ports {
     rest_routine: fn(String) -> Nil,
     /// Stops a resident session, leaving it saved.
     stop_session: fn(String) -> Result(Nil, String),
-    /// The tokens a session has used since it was made, by all of its agents
-    /// together, read from its file whether or not it runs.
+    /// What the tokens a session has used since it was made count toward an
+    /// allowance (`gate.charged`), by all of its agents together, read from its file whether or not it runs.
     used_by: fn(String) -> Result(Int, String),
     /// Removes the worktree of an assignment whose ticket has ended, or keeps
     /// it because it holds commits its base lacks.

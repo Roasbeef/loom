@@ -3,6 +3,7 @@
 
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import project/gate
 import project/host
@@ -586,4 +587,16 @@ pub fn a_title_is_capped_and_never_empty_test() {
   use text <- qcheck.run(config(), gen.text())
   let once = model.title_text(model.title(text))
   assert model.title_text(model.title(once)) == once
+}
+
+// A run of a hundred calls reads far more from the cache than it says, and one
+// that only reads still spends its allowance.
+pub fn cached_tokens_count_a_tenth_of_an_allowance_test() {
+  assert gate.charged(fresh: 0, cached: 0) == 0
+  assert gate.charged(fresh: 0, cached: 1) == 1
+  assert gate.charged(fresh: 7, cached: 20) == 9
+  let long_run = gate.charged(fresh: 514_000, cached: 16_000_000)
+  assert gate.allowance(tokens: long_run, ran_ms: 0) == Ok(Nil)
+  let only_reads = gate.charged(fresh: 0, cached: gate.max_limited_tokens * 10)
+  assert result.is_error(gate.allowance(tokens: only_reads, ran_ms: 0))
 }
