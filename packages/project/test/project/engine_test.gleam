@@ -199,6 +199,14 @@ pub fn limited_lets_a_day_have_five_test() {
   assert dict.size(opens(full, "g", 2 * day).tickets)
     == gate.max_limited_a_day + 1
 
+  // Such a ticket has an allowance, also once the rule is off. Work that a person
+  // asked for has none.
+  let assert Ok(opened) = state.ticket(full, ticket_of("e")) as "it opened"
+  assert state.has_allowance(full, opened)
+  let asked = run(full, [arrival(owner("own")), accept("own")])
+  let assert Ok(own) = state.ticket(asked, ticket_of("own")) as "it opened"
+  assert !state.has_allowance(asked, own)
+
   // Joining a ticket takes a place as opening one does, by its thread or by the
   // router's hand.
   let joined =

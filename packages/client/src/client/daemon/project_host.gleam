@@ -169,6 +169,9 @@ pub type Ports {
     rest_routine: fn(String) -> Nil,
     /// Stops a resident session, leaving it saved.
     stop_session: fn(String) -> Result(Nil, String),
+    /// The tokens a session has used since it was made, by all of its agents
+    /// together, read from its file whether or not it runs.
+    used_by: fn(String) -> Result(Int, String),
     /// Removes the worktree of an assignment whose ticket has ended, or keeps
     /// it because it holds commits its base lacks.
     release_worktree: fn(ReleaseRequest) -> Result(Released, String),
@@ -957,6 +960,19 @@ pub opaque type Message {
   Tick
 }
 
+/// What the host remembers of the tickets that have an allowance. It is memory only:
+/// what they used is in their sessions' files, and a restart begins their time anew.
+type Weighed {
+  Weighed(
+    /// When they were last weighed.
+    at_ms: Int,
+    /// How long each ticket's workers were at work, in milliseconds.
+    ran: Dict(String, Int),
+    /// The tickets that were stopped.
+    spent: Set(String),
+  )
+}
+
 type Host {
   Host(
     config: Config,
@@ -987,6 +1003,8 @@ type Host {
     /// sessions that are not on this one. It is filled as sessions are bound and
     /// reopened, and is read from their registrations.
     places: Dict(String, Place),
+    /// What the work nobody asked for has run up, for `weigh_when_due`.
+    weighed: Weighed,
     watcher: project_watcher.Watcher,
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
@@ -1827,6 +1845,7 @@ fn rebuilt(
       kept_trees: dict.new(),
       landed: dict.new(),
       places: dict.new(),
+      weighed: Weighed(0, dict.new(), set.new()),
       watcher: project_watcher.new(),
       replying: dict.new(),
       arrivals: dict.new(),
@@ -2495,9 +2514,131 @@ fn tick(host: Host) -> Host {
   |> tell_endings(now)
   |> tell_routine(now)
   |> give_up_silent(now)
+  |> weigh_when_due(now)
   |> run_routines(now)
   |> perform_due
   |> compare_when_due(now)
+}
+
+/// How long after one weighing the next is due. A worker can go past its allowance
+/// by what its agents use in this time and the request that each is in.
+const weigh_every_ms = 10_000
+
+/// Stops the workers that have used up what work nobody asked for may use
+/// (`gate.allowance`). The engine hears that the worker failed and why, so the ticket
+/// waits for a person, and then the session is stopped. `start_worker` and
+/// `deliver_to_worker` ask the same question, so neither a retry nor the router
+/// brings such a ticket back.
+///
+/// A ticket at rest is weighed as well, because a worker can go on after the report
+/// that put it there.
+fn weigh_when_due(host: Host, now: Int) -> Host {
+  let passed = now - host.weighed.at_ms
+
+  // The first weighing after a start has no earlier one to count from.
+  let counted = case host.weighed.at_ms {
+    0 -> 0
+    _ -> passed
+  }
+
+  // Only open tickets that had a worker and were not stopped are worth a read.
+  case passed < weigh_every_ms {
+    True -> host
+    False ->
+      state.tickets_oldest_first(host.engine)
+      |> list.filter(fn(ticket) {
+        ticket.outcome == None
+        && ticket.assignments != []
+        && !set.contains(host.weighed.spent, ticket.id.value)
+        && state.has_allowance(host.engine, ticket)
+      })
+      |> list.fold(
+        Host(..host, weighed: Weighed(..host.weighed, at_ms: now)),
+        fn(acc, ticket) { weigh(acc, ticket, counted) },
+      )
+  }
+}
+
+/// Adds the time that passed to a ticket whose worker is at work, and stops it if
+/// that or its tokens are spent.
+fn weigh(host: Host, ticket: Ticket, passed: Int) -> Host {
+  let active = state.active_assignment(ticket)
+  let before = dict.get(host.weighed.ran, ticket.id.value) |> result.unwrap(0)
+
+  // Waiting for a person is not work and costs no time.
+  let ran = case active {
+    Some(_) -> before + passed
+    None -> before
+  }
+
+  let host =
+    Host(
+      ..host,
+      weighed: Weighed(
+        ..host.weighed,
+        ran: dict.insert(host.weighed.ran, ticket.id.value, ran),
+      ),
+    )
+
+  // A spent allowance ends the work here, and is remembered so that it ends once.
+  case allowance_left(host, ticket) {
+    Ok(Nil) -> host
+    Error(why) -> {
+      log.warn(host.ports.logger, "project.allowance_spent", [
+        field.ident(key: "ticket", value: ticket.id.value),
+        field.text(key: "reason", value: why),
+      ])
+
+      // The engine is told first, so that the end of the session is not taken for a
+      // crash. A ticket at rest has no worker to fail.
+      let told = case active {
+        Some(assignment) ->
+          committed_or_same(
+            host,
+            event.WorkerFailed(ticket.id, assignment.seq, why),
+          )
+        None -> host
+      }
+
+      list.each(sessions_of(ticket), host.ports.stop_session)
+      Host(
+        ..told,
+        weighed: Weighed(
+          ..told.weighed,
+          spent: set.insert(told.weighed.spent, ticket.id.value),
+        ),
+      )
+    }
+  }
+}
+
+/// Whether a ticket's workers may go on. Work that somebody asked for always may.
+/// What can't be read counts as spent, because the bound would be gone otherwise.
+fn allowance_left(host: Host, ticket: Ticket) -> Result(Nil, String) {
+  use <- bool.guard(
+    when: !state.has_allowance(host.engine, ticket),
+    return: Ok(Nil),
+  )
+  use used <- result.try(
+    list.try_map(sessions_of(ticket), host.ports.used_by)
+    |> result.map_error(fn(why) {
+      "what the work used can't be read, so it was stopped: " <> why
+    }),
+  )
+
+  gate.allowance(
+    tokens: int.sum(used),
+    ran_ms: dict.get(host.weighed.ran, ticket.id.value) |> result.unwrap(0),
+  )
+}
+
+/// Every session a ticket has had, once each.
+fn sessions_of(ticket: Ticket) -> List(String) {
+  list.filter_map(ticket.assignments, fn(assignment) {
+    option.to_result(assignment.session, Nil)
+    |> result.map(fn(session) { session.value })
+  })
+  |> list.unique
 }
 
 /// Wakes the router when a ticket came to rest and the engine allows a wake
@@ -6173,9 +6314,10 @@ fn start_worker(
   case state.ticket(host.engine, model.TicketId(ticket)) {
     Error(_) -> settle(host, row)
     Ok(found) ->
-      case bound_session(found, seq) {
-        Some(_) -> settle(mark_live(host, found, seq), row)
-        None -> {
+      case bound_session(found, seq), allowance_left(host, found) {
+        Some(_), _ -> settle(mark_live(host, found, seq), row)
+        None, Error(why) -> given_up(host, row, found.id, seq, why)
+        None, Ok(Nil) -> {
           let request =
             StartRequest(
               cut: cut_of(host),
@@ -8014,9 +8156,20 @@ fn deliver_to_worker(
             False -> settle(host, row)
           }
         Some(session) ->
-          admit(host, session, trigger, text, peer_mail.MayWake, fn(ok) {
-            delivered(host, row, ticket, trigger, ok)
-          })
+          case allowance_left(host, current) {
+            Ok(Nil) ->
+              admit(host, session, trigger, text, peer_mail.MayWake, fn(ok) {
+                delivered(host, row, ticket, trigger, ok)
+              })
+
+            // A message would wake a worker that was stopped for what it used.
+            Error(_) ->
+              committed_or_same(
+                host,
+                event.InputFailed(current.id, model.TriggerId(trigger)),
+              )
+              |> settle(row)
+          }
       }
   }
 }
@@ -12560,6 +12713,7 @@ fn from_document(
       kept_trees: dict.new(),
       landed: dict.new(),
       places: dict.new(),
+      weighed: Weighed(0, dict.new(), set.new()),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
       said: document.said,

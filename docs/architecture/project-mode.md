@@ -582,7 +582,7 @@ stateDiagram-v2
     Auto --> Observe: ModeSet
 ```
 
-`Limited` is the fourth mode (protocol-change/169). It can be set from any other and back, needs no verdict, and nothing demotes it. `state.pair` counts the pair's inferred triggers of the 24 hours before this one that were accepted, attached, resumed or delivered, and at `gate.max_limited_a_day` (5) `gate.acceptance` refuses with `EnoughToday`. The rule must name its senders in `from`. The work stays inferred, so it is published only by a person, and its worker gets no approvals and no network.
+`Limited` is the fourth mode (protocol-change/169). It can be set from any other and back, needs no verdict, and nothing demotes it. `state.pair` counts the pair's inferred triggers of the 24 hours before this one that were accepted, attached, resumed or delivered, and at `gate.max_limited_a_day` (5) `gate.acceptance` refuses with `EnoughToday`. The rule must name its senders in `from`. The work stays inferred, so it is published only by a person, and its worker gets no approvals and no network. The tickets it opens have an allowance (`gate.allowance`): `project_host.weigh_when_due` reads every ten seconds what their sessions used and stops the workers of one that is past 3,000,000 tokens or an hour, and `start_worker` and `deliver_to_worker` ask the same question first.
 
 `verdict_of` is `VerdictCurrent` only for a pass with `Covers.lane == Live` whose pin equals the policy version, prompt revision and model in force. A rule configured as `auto` starts in `observe` unless that already holds. `standing.of` turns this into the words on the board: `Unmeasured`, `Failing`, `Stale`, `ReplayOnly` or `Current`.
 

@@ -862,6 +862,29 @@ fn room_of(
   }
 }
 
+/// Whether a ticket's workers have only an allowance (`gate.allowance`): its work is
+/// inferred and its rule is not in `Auto`, where a verdict speaks for it. A ticket
+/// keeps its allowance when the owner turns the rule off, and one whose first message
+/// is no longer kept has one too.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // state.has_allowance(state, ticket)
+/// ```
+pub fn has_allowance(state: State, ticket: Ticket) -> Bool {
+  case ticket.mandate.strength, record(state, ticket.origin) {
+    model.Explicit, _ -> False
+    model.Inferred, Error(_) -> True
+    model.Inferred, Ok(stored) ->
+      case stored.trigger.inputs.rule {
+        None -> True
+        Some(matched) ->
+          mode_of(state, stored.trigger.source, matched.rule) != model.Auto
+      }
+  }
+}
+
 /// Whether the gate let the trigger in by inference, under this rule.
 fn inferred_under(stored: TriggerRecord, rule: RuleId) -> Bool {
   case stored.admission, stored.trigger.inputs.rule {

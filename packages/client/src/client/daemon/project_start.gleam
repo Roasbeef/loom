@@ -825,20 +825,28 @@ fn tokens_of(env: Env, project: String) -> Result(Int, String) {
     |> result.try(option.to_result(_, "there is no such project")),
   )
   use sessions <- result.map(sessions_of(env, found))
-  list.filter_map(sessions, fn(session) {
-    use view <- result.try(
-      manager.get(env.registry, session) |> result.replace_error(Nil),
-    )
-    use id <- result.try(
-      ids.parse_session_id(session) |> result.replace_error(Nil),
-    )
-    use used <- result.map(
-      sqlite.usage_at(path: view.registration.path, session: id)
-      |> result.replace_error(Nil),
-    )
-    used.input + used.output + used.cache_read + used.cache_write
-  })
+  list.filter_map(sessions, session_tokens(env.registry, _))
   |> int.sum
+}
+
+/// The tokens one saved session used, what came from a provider's cache included.
+/// The read takes no lease, so it does not hold up a session that is running.
+fn session_tokens(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Int, Nil) {
+  use view <- result.try(
+    manager.get(registry, session) |> result.replace_error(Nil),
+  )
+  use id <- result.try(
+    ids.parse_session_id(session) |> result.replace_error(Nil),
+  )
+  use used <- result.map(
+    sqlite.usage_at(path: view.registration.path, session: id)
+    |> result.replace_error(Nil),
+  )
+
+  used.input + used.output + used.cache_read + used.cache_write
 }
 
 /// Takes a team that a relay brought, once the owner's own program says that the owner
@@ -1096,6 +1104,10 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     rest_routine: fn(routine) { rest_routine(env, project.id, routine) },
     open_session: fn(session) { open_and_wait(env.registry, session) },
     stop_session: fn(session) { stop_one(env.registry, session) },
+    used_by: fn(session) {
+      session_tokens(env.registry, session)
+      |> result.replace_error("its session's file can't be read")
+    },
     release_worktree: fn(request) {
       use trees <- result.try(trees)
       release_tree(layout, trees, request)

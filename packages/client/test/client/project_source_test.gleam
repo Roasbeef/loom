@@ -39,6 +39,7 @@ import gleam/result
 import gleam/string
 import host/bootstrap
 import project/event
+import project/gate
 import project/judge
 import project/model
 import project/tape
@@ -2864,6 +2865,92 @@ pub fn a_limited_rule_lets_a_named_agent_open_work_test() {
     project_host.set_mode(handle, "reports", model.Limited, "owner")
     as "the rule has no names"
   assert string.contains(words, "`from`")
+}
+
+// Work that a listed agent's message began has so many tokens and no more. The worker
+// is stopped while it runs, and a retry does not start another.
+pub fn work_nobody_asked_for_has_so_many_tokens_test() {
+  use used, later <- stopped_by("relay-tokens")
+  process.send(used, SetTime(gate.max_limited_tokens))
+  later(20_000)
+}
+
+// A provider may not say what was used, so the time counts as well.
+pub fn work_nobody_asked_for_has_so_much_time_test() {
+  use _used, later <- stopped_by("relay-time")
+  later(gate.max_limited_run_ms)
+}
+
+fn stopped_by(
+  name: String,
+  spend: fn(Subject(ClockMessage), fn(Int) -> Nil) -> Nil,
+) -> Nil {
+  let roomed =
+    with_room(name, fn(relay) {
+      project_sources.Relay(..sharing(relay), bots: ["build-agent"])
+    })
+  let policy = roomed.config.policy
+  let limited =
+    project_sources.Rule(
+      ..rule("reports", "new report"),
+      source: "room",
+      mode: model.Limited,
+      from: ["build-agent"],
+    )
+  let sources = project_sources.Sources(..policy.sources, rules: [limited])
+
+  // What every session is said to have used, and which were stopped.
+  let used = start_clock(gate.max_limited_tokens - 1)
+  let stopped = process.new_subject()
+  let ports = roomed.config.ports
+  let config =
+    project_host.Config(
+      ..roomed.config,
+      policy: project_host.Policy(..policy, sources:),
+      ports: fn() {
+        project_host.Ports(
+          ..ports(),
+          used_by: fn(_) { Ok(time(used)) },
+          stop_session: fn(session) {
+            process.send(stopped, session)
+            Ok(Nil)
+          },
+        )
+      },
+    )
+  let rig = Rig(..roomed, config:)
+  let handle = start(rig)
+
+  let _ = relayed(handle, said("1", "build-agent", "New report 12"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "the rule names this one"
+  eventually(fn() { string.contains(board_text(handle), "working") })
+  let later = fn(ms) {
+    process.send(rig.clock, SetTime(time(rig.clock) + ms))
+    project_host.tick_now(handle)
+  }
+  later(20_000)
+  assert process.receive(stopped, 300) == Error(Nil)
+
+  spend(used, later)
+  let assert Ok(_) = process.receive(stopped, 10_000) as "the worker is stopped"
+  eventually(fn() { string.contains(board_text(handle), "person/failed") })
+  assert string.contains(board_text(handle), "nobody asked for it")
+
+  // A retry starts nobody, and the ticket says why again.
+  let ticket = model.ticket_for(model.TriggerId("r~room~1")).value
+  let _ = drain(rig.seen)
+  assert project_host.retry(handle, ticket, "owner") == Ok(Nil)
+  later(20_000)
+  eventually(fn() { string.contains(board_text(handle), "person/failed") })
+  assert !list.any(drain(rig.seen), fn(seen) {
+    case seen {
+      Started(_) -> True
+      Sent(..) -> False
+    }
+  })
 }
 
 // With `replies = "allowed"` as well the answer goes at once, with its ruling

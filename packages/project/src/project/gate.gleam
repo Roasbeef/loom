@@ -16,6 +16,7 @@
 //// current passing verdict or in `Limited` while the day has room. `Observe` records what would have happened and
 //// acts on nothing.
 
+import gleam/int
 import gleam/option.{type Option, None, Some}
 import project/model.{
   type ApprovalGrant, type Basis, type Mode, type RuleId, type Strength,
@@ -145,6 +146,44 @@ pub type VerdictState {
 /// under `Limited`. Whoever can write to the source can use it up, so it is what a
 /// flood costs the owner at most.
 pub const max_limited_a_day: Int = 5
+
+/// The most tokens the workers of one ticket may use, all of them together, when
+/// the ticket began as inferred work of a rule without a verdict. Everything counts
+/// that went to the model or came from it, what the provider read from its cache
+/// included, because a day's count alone does not say what a stranger's message costs.
+pub const max_limited_tokens: Int = 3_000_000
+
+/// The longest those workers may be at work, in milliseconds. It is the bound for a
+/// provider that does not say what was used.
+pub const max_limited_run_ms: Int = 3_600_000
+
+/// Whether such a ticket's workers may go on, and if not, why, in the host's words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert gate.allowance(tokens: 10, ran_ms: 10) == Ok(Nil)
+/// ```
+pub fn allowance(
+  tokens tokens: Int,
+  ran_ms ran_ms: Int,
+) -> Result(Nil, String) {
+  case tokens >= max_limited_tokens, ran_ms >= max_limited_run_ms {
+    False, False -> Ok(Nil)
+    True, _ ->
+      Error(
+        "the work used the "
+        <> int.to_string(max_limited_tokens)
+        <> " tokens that it may use when nobody asked for it. Ask for it in a post to go on",
+      )
+    False, True ->
+      Error(
+        "the work ran for the "
+        <> int.to_string(max_limited_run_ms / 60_000)
+        <> " minutes that it may run when nobody asked for it. Ask for it in a post to go on",
+      )
+  }
+}
 
 /// Whether `Limited` still lets a trigger of the pair through today.
 pub type Room {

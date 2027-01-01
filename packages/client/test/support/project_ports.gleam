@@ -33,6 +33,7 @@ pub fn inert() -> project_host.Ports {
     run_routine: fn(_) { Error("nothing here runs a routine") },
     rest_routine: fn(_) { Nil },
     stop_session: fn(_) { Ok(Nil) },
+    used_by: fn(_) { Ok(0) },
     release_worktree: fn(_) { Ok(project_host.Removed) },
     endpoint_of: fn(session) {
       Ok(peer_mail.Endpoint(session, fn(_) { Ok(json.Null) }))
