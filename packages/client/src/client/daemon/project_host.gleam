@@ -8837,14 +8837,18 @@ fn offer_to_router(
 /// are in the prompt, which a session pins when it opens, and a router lives as
 /// long as its project: it would go on by words that its owner took back.
 ///
-/// A batch is the moment for it, because the engine has no turn of the router's
-/// out then. A stop that fails is tried again with the next batch, and this one is
-/// delivered all the same: old words answer better than none.
+/// Only a router at rest is stopped. A run outlives the turn it answered, and the
+/// end of a stopped one would be taken for the end of the new batch's. A batch that
+/// finds a run going, or whose stop fails, is delivered all the same, and the next
+/// one tries again: old words answer better than none.
 fn current_router(host: Host) -> Host {
-  case host.ports.about() {
-    Error(_) -> host
-    Ok(about) if about.instructions == host.routed_under -> host
-    Ok(about) ->
+  // `heard` is stamped by every message of a run and cleared by its end.
+  let resting = host.heard.1 == 0
+
+  case host.ports.about(), resting {
+    Error(_), _ | Ok(_), False -> host
+    Ok(about), True if about.instructions == host.routed_under -> host
+    Ok(about), True ->
       case host.ports.stop_session(host.config.router_session) {
         Ok(Nil) -> {
           log.info(host.ports.logger, "project.router_reopened", [

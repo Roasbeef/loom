@@ -3655,26 +3655,32 @@ pub fn a_router_reads_its_projects_new_instructions_test() {
   let block = "<instructions origin=project"
 
   // The script's answers are beside the point: what counts is the prompt that
-  // the router is asked under. A turn of the step before may still ask under the
-  // old one, so each step waits for the prompt it wants.
-  let _ = post(daemon, project, "a", "how many items wait?")
-  let first = until_asked_under(seen, fn(_) { True })
+  // the router is asked under.
+  let first = asked_under(daemon, project, seen, "a", fn(_) { True })
   assert !string.contains(first, block)
 
   reinstruct(daemon, project, "Answer in French.")
-  let _ = post(daemon, project, "b", "how many items wait?")
-  let _ = until_asked_under(seen, string.contains(_, "Answer in French."))
+  let _ =
+    asked_under(daemon, project, seen, "b", string.contains(
+      _,
+      "Answer in French.",
+    ))
 
-  reinstruct(daemon, project, "Answer in Dutch.")
-  let _ = post(daemon, project, "c", "how many items wait?")
-  let third = until_asked_under(seen, string.contains(_, "Answer in Dutch."))
+  // Words that a render tidies are found in the prompt all the same.
+  reinstruct(daemon, project, "Answer in Dutch.  \r\n\n\nAlways.")
+  let third =
+    asked_under(daemon, project, seen, "c", string.contains(
+      _,
+      "Answer in Dutch.",
+    ))
   assert !string.contains(third, "Answer in French.")
 
   // With none, no block is left.
   reinstruct(daemon, project, "")
-  let _ = post(daemon, project, "d", "how many items wait?")
   let _ =
-    until_asked_under(seen, fn(system) { !string.contains(system, block) })
+    asked_under(daemon, project, seen, "d", fn(system) {
+      !string.contains(system, block)
+    })
   stop(daemon)
 }
 
@@ -3691,16 +3697,42 @@ fn reinstruct(daemon: Daemon, project: String, words: String) -> Nil {
   Nil
 }
 
-/// The next prompt the router was asked under that fits.
-fn until_asked_under(seen: Subject(Seen), fits: fn(String) -> Bool) -> String {
-  case process.receive(seen, 60_000) {
-    Ok(Prompted(system:)) ->
-      case fits(system) {
-        True -> system
-        False -> until_asked_under(seen, fits)
+/// Posts until the router is asked under a prompt that fits, and answers it. A post
+/// that meets a run still going is asked under the old prompt, so one may not do.
+fn asked_under(
+  daemon: Daemon,
+  project: String,
+  seen: Subject(Seen),
+  name: String,
+  fits: fn(String) -> Bool,
+) -> String {
+  let outcome =
+    poll.until(within: 90_000, every: 250, attempt: fn() {
+      let id = name <> int.to_string(ffi_os.system_time_ms())
+      let _ = post(daemon, project, id, "how many items wait?")
+      case next_fitting(seen, fits) {
+        Ok(system) -> poll.Done(system)
+        Error(Nil) -> poll.Retry
       }
-    Ok(_) -> until_asked_under(seen, fits)
-    Error(Nil) -> panic as "the router is asked under the prompt it should have"
+    })
+  let assert poll.Answered(system) = outcome
+    as "the router is asked under the prompt it should have"
+  system
+}
+
+/// The next prompt that fits, or nothing once the router has been quiet a while.
+fn next_fitting(
+  seen: Subject(Seen),
+  fits: fn(String) -> Bool,
+) -> Result(String, Nil) {
+  use next <- result.try(process.receive(seen, 4000))
+  case next {
+    Prompted(system:) ->
+      case fits(system) {
+        True -> Ok(system)
+        False -> next_fitting(seen, fits)
+      }
+    _ -> next_fitting(seen, fits)
   }
 }
 

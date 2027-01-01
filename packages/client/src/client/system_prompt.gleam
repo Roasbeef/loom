@@ -1133,7 +1133,8 @@ pub fn render_file(file: GuidanceFile) -> String {
 /// ```
 pub fn carries_project(prompt: String, now: Option(GuidanceFile)) -> Bool {
   case now {
-    Some(file) -> string.contains(prompt, render_file(file))
+    // The render tidied the whole prompt, so the block is tidied to be found.
+    Some(file) -> string.contains(prompt, pack.tidy(render_file(file)))
     None ->
       !string.contains(
         prompt,
