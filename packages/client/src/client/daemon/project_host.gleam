@@ -2722,7 +2722,7 @@ fn send_reminder(
         id,
         text,
         peer_mail.MayWake,
-        fn(_) { next },
+        woken(next, _, now),
       )
     }
   }
@@ -2774,7 +2774,7 @@ fn send_endings(
         id,
         text,
         peer_mail.MayWake,
-        fn(_) { next },
+        woken(next, _, now),
       )
     }
   }
@@ -2830,6 +2830,15 @@ fn hearing(host: Host, batch: List(model.TriggerId), at_ms: Int) -> Host {
   }
 
   Host(..host, heard: #(company, at_ms))
+}
+
+/// Counts a run that the host's own words started, such as a reminder's. They bring
+/// nobody's company into it, and the stamp says that a run is going.
+fn woken(host: Host, told: Admitted, at_ms: Int) -> Host {
+  case told {
+    Admitted -> Host(..host, heard: #(host.heard.0, at_ms))
+    NotYet(_) -> host
+  }
 }
 
 /// A session is no longer running. If it is the session of an assignment that
@@ -8845,6 +8854,7 @@ fn current_router(host: Host) -> Host {
   // `heard` is stamped by every message of a run and cleared by its end.
   let resting = host.heard.1 == 0
 
+  // Most batches find the words unchanged, and cost one read of the catalogue.
   case host.ports.about(), resting {
     Error(_), _ | Ok(_), False -> host
     Ok(about), True if about.instructions == host.routed_under -> host
@@ -8901,7 +8911,10 @@ fn tell_router(
 
   // A router that cannot be reached loses the news and not its next batch.
   case told {
-    Admitted -> Host(..host, offered_at_ms: started) |> settle(row)
+    Admitted ->
+      Host(..host, offered_at_ms: started)
+      |> woken(told, started)
+      |> settle(row)
     NotYet(_) if row.attempts >= 9 ->
       committed_or_same(host, event.RouterTurnEnded) |> settle(row)
     NotYet(_) -> defer(host, row)
