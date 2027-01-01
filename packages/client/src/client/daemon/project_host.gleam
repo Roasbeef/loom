@@ -985,6 +985,9 @@ type Host {
     questions: Dict(#(String, Int), String),
     replies: List(#(String, String, String)),
     offered_at_ms: Int,
+    /// The owner's instructions as they stood when the router's session was last
+    /// opened for them. A batch under other words opens it again (`current_router`).
+    routed_under: String,
     /// Whose messages the router's present run has read, and when the last of
     /// them reached it. A turn settles with its batch and the run goes on, so
     /// this outlives the turn: what a stranger wrote is still in front of the
@@ -1818,10 +1821,12 @@ fn rebuilt(
   let config =
     Config(..config, policy: Policy(..config.policy, sources: sources))
 
+  // The router's session opens beside this start, on the instructions of now.
+  let ports = config.ports()
   let fresh =
     Host(
       config:,
-      ports: config.ports(),
+      ports:,
       ledger:,
       inbox:,
       engine: state.start(state.Config(
@@ -1838,6 +1843,9 @@ fn rebuilt(
       replies: [],
       kept_here: set.new(),
       offered_at_ms: 0,
+      routed_under: ports.about()
+        |> result.map(fn(about) { about.instructions })
+        |> result.unwrap(""),
       heard: #(asking.OwnerOnly, 0),
       looked: 0,
       known: [],
@@ -8770,6 +8778,7 @@ fn offer_to_router(
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
+  let host = current_router(host)
   let router = host.config.router_session
 
   // The turn's clock starts before the router is told, so that anything the
@@ -8819,6 +8828,36 @@ fn offer_to_router(
           committed_or_same(host, event.RouterTurnEnded)
           |> settle(row)
         False -> defer(host, row)
+      }
+  }
+}
+
+/// Stops the router's session when the owner's instructions changed since it was
+/// opened, so that the delivery that follows opens it again on the new ones. They
+/// are in the prompt, which a session pins when it opens, and a router lives as
+/// long as its project: it would go on by words that its owner took back.
+///
+/// A batch is the moment for it, because the engine has no turn of the router's
+/// out then. A stop that fails is tried again with the next batch, and this one is
+/// delivered all the same: old words answer better than none.
+fn current_router(host: Host) -> Host {
+  case host.ports.about() {
+    Error(_) -> host
+    Ok(about) if about.instructions == host.routed_under -> host
+    Ok(about) ->
+      case host.ports.stop_session(host.config.router_session) {
+        Ok(Nil) -> {
+          log.info(host.ports.logger, "project.router_reopened", [
+            field.text(key: "reason", value: "its instructions changed"),
+          ])
+          Host(..host, routed_under: about.instructions)
+        }
+        Error(reason) -> {
+          log.warn(host.ports.logger, "project.router_not_stopped", [
+            field.text(key: "reason", value: reason),
+          ])
+          host
+        }
       }
   }
 }

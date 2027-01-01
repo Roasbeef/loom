@@ -11990,7 +11990,10 @@ ordinary top-level worker session per ticket assignment
   helper finishing would end the turn under the router. `renew_router` runs before the
   pinned prompt is read and reseats a router whose pinned pack is not
   `project_packs.router_version`, so **a change to the router's pack must change that
-  version**. A prompt an operator fixed has no version and is left alone.
+  version**. It reseats one too whose pinned prompt lacks the project's current
+  instructions (`system_prompt.carries_project`), and `project_host.current_router` stops
+  the session before a batch under changed ones, so that the delivery opens it again.
+  A prompt an operator fixed has no version and is left alone.
 - `project_repo.land` puts a ticket's commit on `project/<ticket>` of the owner's own
   repository (protocol-change/143). **It is the only code that writes that
   repository**: unforced, unhooked, and refused by Git for a checked-out branch. The

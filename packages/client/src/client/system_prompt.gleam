@@ -1123,6 +1123,25 @@ pub fn render_file(file: GuidanceFile) -> String {
   <> "\n</instructions>"
 }
 
+/// Whether a pinned prompt says what a project tells its sessions now: it holds
+/// the block as a render writes it, or no project's block when there is none.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert system_prompt.carries_project("You are a router.", option.None)
+/// ```
+pub fn carries_project(prompt: String, now: Option(GuidanceFile)) -> Bool {
+  case now {
+    Some(file) -> string.contains(prompt, render_file(file))
+    None ->
+      !string.contains(
+        prompt,
+        "<instructions origin=" <> origin_name(ProjectInstructions) <> " path=",
+      )
+  }
+}
+
 /// How an origin reads in the fence the model sees. The pack's framing
 /// prose is written against exactly these four words, so they are part of
 /// the prompt's contract rather than a label anyone may reword.

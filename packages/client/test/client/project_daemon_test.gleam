@@ -3638,6 +3638,72 @@ pub fn a_router_of_an_earlier_build_is_brought_up_to_this_one_test() {
   stop(daemon)
 }
 
+// A router's prompt holds the owner's instructions. New ones reach it with the
+// next message, in the same daemon, and taking them back does too.
+pub fn a_router_reads_its_projects_new_instructions_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-reinstructed-router")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let block = "<instructions origin=project"
+
+  // The script's answers are beside the point: what counts is the prompt that
+  // the router is asked under. A turn of the step before may still ask under the
+  // old one, so each step waits for the prompt it wants.
+  let _ = post(daemon, project, "a", "how many items wait?")
+  let first = until_asked_under(seen, fn(_) { True })
+  assert !string.contains(first, block)
+
+  reinstruct(daemon, project, "Answer in French.")
+  let _ = post(daemon, project, "b", "how many items wait?")
+  let _ = until_asked_under(seen, string.contains(_, "Answer in French."))
+
+  reinstruct(daemon, project, "Answer in Dutch.")
+  let _ = post(daemon, project, "c", "how many items wait?")
+  let third = until_asked_under(seen, string.contains(_, "Answer in Dutch."))
+  assert !string.contains(third, "Answer in French.")
+
+  // With none, no block is left.
+  reinstruct(daemon, project, "")
+  let _ = post(daemon, project, "d", "how many items wait?")
+  let _ =
+    until_asked_under(seen, fn(system) { !string.contains(system, block) })
+  stop(daemon)
+}
+
+/// Writes a project's instructions as its owner does.
+fn reinstruct(daemon: Daemon, project: String, words: String) -> Nil {
+  let id = #("project", json.String(project))
+  let held = command(daemon, "projects.get", [id])
+  let _ =
+    command(daemon, "projects.update", [
+      id,
+      #("revision", field(held, "revision")),
+      #("instructions", json.String(words)),
+    ])
+  Nil
+}
+
+/// The next prompt the router was asked under that fits.
+fn until_asked_under(seen: Subject(Seen), fits: fn(String) -> Bool) -> String {
+  case process.receive(seen, 60_000) {
+    Ok(Prompted(system:)) ->
+      case fits(system) {
+        True -> system
+        False -> until_asked_under(seen, fits)
+      }
+    Ok(_) -> until_asked_under(seen, fits)
+    Error(Nil) -> panic as "the router is asked under the prompt it should have"
+  }
+}
+
 // Writes the router's session back to what an earlier build left: its prompt,
 // the version that prompt came from, and the three tools it had.
 fn make_older(path: String) -> Nil {
