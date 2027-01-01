@@ -13,8 +13,10 @@ import client/claude_agent/tool_server
 import core/json as core_json
 import core/message.{type AgentMessage}
 import core/usage_evidence
+import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import gleam_acp/protocol
 import gleam_acp/value
@@ -284,6 +286,72 @@ pub fn a_tool_gets_back_the_name_loom_gave_it_test() {
   assert stopped(next, "max_tokens") == reply.CutShort
   assert stopped(begun(), "end_turn") == reply.Finished
   assert stopped(begun(), "refusal") == reply.CutShort
+}
+
+// Sends a call's arguments in the given pieces and joins what Loom is sent.
+fn arguments(pieces: List(String)) -> String {
+  let #(reply, _) = called("mcp__loom__code_mode")
+  let #(reply, sent) =
+    list.fold(pieces, #(reply, ""), fn(so_far, piece) {
+      let assert reply.More(reply:, lines:) =
+        reply.step(
+          so_far.0,
+          "content_block_delta",
+          event([#("delta", event([#("partial_json", value.Text(piece))]))]),
+        )
+        as "a piece goes on"
+      #(reply, so_far.1 <> joined(lines))
+    })
+  let assert reply.More(lines:, ..) =
+    reply.step(reply, "content_block_stop", event([]))
+    as "the block ends"
+  sent <> joined(lines)
+}
+
+fn joined(lines: String) -> String {
+  string.split(lines, "\n")
+  |> list.filter_map(fn(line) {
+    use data <- result.try(case line {
+      "data: " <> data -> result.replace_error(value.parse(data), Nil)
+      _ -> Error(Nil)
+    })
+    case data {
+      value.Object(fields) ->
+        case dict.get(fields, "delta") {
+          Ok(value.Object(delta)) ->
+            case dict.get(delta, "partial_json") {
+              Ok(value.Text(text)) -> Ok(text)
+              _ -> Error(Nil)
+            }
+          _ -> Error(Nil)
+        }
+      _ -> Error(Nil)
+    }
+  })
+  |> string.concat
+}
+
+pub fn a_tool_named_in_arguments_gets_looms_name_however_it_is_cut_test() {
+  let sent = "{\"tools\":[\"mcp__loom__code_mode\",\"bash\"],\"n\":1}"
+  let wanted = "{\"tools\":[\"code_mode\",\"bash\"],\"n\":1}"
+  assert arguments([sent]) == wanted
+  assert arguments(string.to_graphemes(sent)) == wanted
+  string.to_graphemes(sent)
+  |> list.index_map(fn(_, at) { at })
+  |> list.each(fn(at) {
+    assert arguments([string.slice(sent, 0, at), string.drop_start(sent, at)])
+      == wanted
+  })
+}
+
+pub fn a_name_inside_other_text_is_left_alone_test() {
+  // A program that mentions the name, a tool that Loom doesn't have, and a
+  // value cut off while it could still have been a name.
+  let program = "{\"program\":\"let x = \\\"mcp__loom__code_mode\\\"\"}"
+  let other = "{\"tools\":[\"mcp__loom__code_mode_2\",\"mcp__x__code_mode\"]}"
+  assert arguments(string.to_graphemes(program)) == program
+  assert arguments(string.to_graphemes(other)) == other
+  assert arguments(["{\"a\":\"mcp__loom"]) == "{\"a\":\"mcp__loom"
 }
 
 // --- starting an agent ---------------------------------------------------------

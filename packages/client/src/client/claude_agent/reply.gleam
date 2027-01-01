@@ -5,7 +5,8 @@
 //// already folds, with exact token counts, thinking and stop reasons, so the
 //// bridge passes them on rather than rebuilding a reply from the smaller ACP
 //// updates. Two things change on the way. A tool's name loses the prefix the
-//// agent gives a server's tools, so Loom sees the name it registered. And the
+//// agent gives a server's tools, so Loom sees the name it registered. That holds
+//// in a call's arguments too, where a subagent is given tools by name. And the
 //// closing event is held back, because the bridge must first know that the
 //// agent is really done.
 ////
@@ -73,6 +74,7 @@ pub opaque type Reply {
     tools: List(String),
     calls: List(String),
     strays: List(String),
+    held: String,
     stop: Option(String),
     opened: Opened,
   )
@@ -136,6 +138,7 @@ pub fn start(model: String, tools: List(String)) -> Reply {
     text: "",
     calls: [],
     strays: [],
+    held: "",
     stop: None,
     opened: NotOpened,
   )
@@ -183,7 +186,18 @@ pub fn step(reply: Reply, kind: String, event: Value) -> Step {
       Broken("the agent started its reply a second time")
     _, NotOpened -> Broken("the agent's stream began in the middle")
     "content_block_start", Answering -> block(reply, event)
+    "content_block_stop", Answering -> {
+      // Nothing can follow, so what was held is all there is of it.
+      let rest = case reply.held {
+        "" -> ""
+        held -> arguments(event, held)
+      }
+
+      More(Reply(..reply, held: ""), rest <> line(kind, event))
+    }
     "content_block_delta", Answering -> {
+      use <- option.lazy_unwrap(argument_step(reply, event))
+
       // Only words are kept, to know this reply again in Loom's next request.
       let more = case at(at(Some(event), "delta"), "text") {
         Some(value.Text(text)) -> text
@@ -205,6 +219,69 @@ pub fn step(reply: Reply, kind: String, event: Value) -> Step {
       Over(reply:, lines: "", closing: line(kind, event), end: end(reply))
     _, Answering -> More(reply, line(kind, event))
   }
+}
+
+/// Folds a piece of a call's arguments, or nothing if the event holds none.
+fn argument_step(reply: Reply, event: Value) -> Option(Step) {
+  use piece <- option.map(text(at(Some(event), "delta"), "partial_json"))
+  let #(ready, held) = rename(reply.held <> piece, reply.tools)
+  let reply = Reply(..reply, held:)
+
+  // A piece that is held whole is sent with the one after it.
+  case ready {
+    "" -> More(reply, "")
+    _ -> More(reply, arguments(event, ready))
+  }
+}
+
+/// Gives back Loom's name to each string that is exactly one of its tools'
+/// names, and holds back an end that may be the start of one. Only a whole
+/// string is changed: a quote inside a longer text is written with a backslash,
+/// so a name in a program or a file is left alone.
+fn rename(json: String, tools: List(String)) -> #(String, String) {
+  let json =
+    list.fold(tools, json, fn(json, tool) {
+      string.replace(
+        json,
+        "\"" <> agent_name(tool) <> "\"",
+        "\"" <> tool <> "\"",
+      )
+    })
+
+  // Only the text after the last quote can still grow into a name.
+  let tail = case list.last(string.split(json, "\"")) {
+    Ok(tail) if tail != json -> tail
+    Ok(_) | Error(Nil) -> json
+  }
+
+  let open =
+    tail != json
+    && list.any(tools, fn(tool) { string.starts_with(agent_name(tool), tail) })
+
+  // The opening quote is held with the tail, so that the whole string is found
+  // once the rest of it arrives.
+  case open {
+    True -> #(string.drop_end(json, string.length(tail) + 1), "\"" <> tail)
+    False -> #(json, "")
+  }
+}
+
+/// A piece of a call's arguments, for the block that an event is about.
+fn arguments(event: Value, json: String) -> String {
+  let delta =
+    value.object([
+      #("type", value.Text("input_json_delta")),
+      #("partial_json", value.Text(json)),
+    ])
+  let index = option.unwrap(field(event, "index"), value.Integer(0))
+  line(
+    "content_block_delta",
+    value.object([
+      #("type", value.Text("content_block_delta")),
+      #("index", index),
+      #("delta", delta),
+    ]),
+  )
 }
 
 /// Opens the reply, once the model named in it is the one that was asked.
