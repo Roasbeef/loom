@@ -45,6 +45,7 @@
 //// widen to the Git directory that file names.
 
 import broker/policy
+import client/catalog
 import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book.{type Book}
@@ -59,8 +60,10 @@ import client/goalstate
 import client/install
 import client/internal/ffi_os
 import client/jev as transport
+import client/mcp
 import client/peer_mail
 import client/project_checker
+import client/project_handover
 import client/project_jail
 import client/project_judge
 import client/project_judge_session
@@ -100,6 +103,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam_mcp/json as mcp_json
+import gleam_mcp/protocol as mcp_protocol
 import host/bootstrap
 import project/model
 import project/policy as project_policy
@@ -145,6 +150,11 @@ pub type Env {
     /// What moves a repository to another machine and commits back, for a
     /// project whose workers run elsewhere.
     states: StateNode,
+    /// The projects that publish through a tool of an MCP server.
+    handovers: List(project_handover.Handover),
+    /// The configured MCP servers and how to start one, read when a publish needs
+    /// them, so that no secret of theirs is held in between.
+    mcp_servers: fn() -> Result(#(List(catalog.McpServer), mcp.Options), String),
     /// Where startup reports.
     logger: Logger,
   )
@@ -1158,7 +1168,7 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
           ))
       }
     },
-    publish: fn(request) { published(layout, request) },
+    publish: fn(request) { published(env, project, layout, request) },
     land: fn(ticket, commit) {
       use trees <- result.try(trees)
       project_repo.land(trees, layout, ticket, commit)
@@ -1575,13 +1585,17 @@ pub fn run_check_from(
 }
 
 /// Pushes a verified commit and opens its pull request, with the daemon's own
-/// credentials. The push is from the host repository to the URL pinned when
-/// the project was created. The title and body arrive built, and the commit is
-/// checked once more before it becomes part of a command line.
+/// credentials, or through the server the owner named for this project. The push is
+/// from the host repository to the URL pinned when the project was created. The
+/// title and body arrive built, and the commit is checked once more before it
+/// becomes part of a command line.
 fn published(
+  env: Env,
+  project: catalogue.Project,
   layout: project_repo.Layout,
   request: project_host.PublishRequest,
 ) -> project_host.Published {
+  // Nothing is run for a commit name that isn't one, or with no pinned remote.
   case
     project_repo.commit_name(request.commit),
     project_repo.pinned_url(layout)
@@ -1591,25 +1605,61 @@ fn published(
       project_host.Unavailable(
         "the owner's checkout had no usable origin remote when the project was created",
       )
-    Ok(Nil), Ok(url) ->
-      case
-        project_publish.publish(
-          project_publish.tools(),
-          project_publish.Repository(
-            directory: project_repo.host_path(layout),
-            url:,
-          ),
-          request.branch,
-          request.commit,
-          request.title,
-          request.body,
-        )
+    Ok(Nil), Ok(url) -> {
+      let directory = project_repo.host_path(layout)
+
+      // A project with a handover never falls back to this machine's credentials:
+      // its owner chose the server because it checks what it is given.
+      let outcome = case
+        project_handover.for_workspace(env.handovers, project.workspace)
       {
+        Error(Nil) ->
+          project_publish.publish(
+            project_publish.tools(),
+            project_publish.Repository(directory:, url:),
+            request.branch,
+            request.commit,
+            request.title,
+            request.body,
+          )
+        Ok(handover) ->
+          project_handover.publish(
+            handover,
+            handing(env, handover, _),
+            project_publish.tools(),
+            project_handover.Work(
+              directory:,
+              url:,
+              project: project.id,
+              ticket: request.ticket,
+              commit: request.commit,
+              title: request.title,
+              body: request.body,
+            ),
+          )
+      }
+
+      // A failure that may pass is tried again. The other kind goes to a person.
+      case outcome {
         Ok(url) -> project_host.Opened(url)
         Error(project_publish.Unavailable(why)) -> project_host.Unavailable(why)
         Error(project_publish.Failed(why)) -> project_host.PublishFailed(why)
       }
+    }
   }
+}
+
+/// The one call of a handover, over the servers as the configuration has them now.
+fn handing(
+  env: Env,
+  handover: project_handover.Handover,
+  arguments: mcp_json.JsonValue,
+) -> Result(mcp_protocol.CallToolResult, project_publish.Failure) {
+  use #(servers, options) <- result.try(
+    env.mcp_servers() |> result.map_error(project_publish.Failed),
+  )
+
+  project_handover.ask(handover, servers, options, arguments)
 }
 
 /// A worker session in a clone of the project's checkout. Cloning twice adopts

@@ -52,6 +52,7 @@
 
 import client/host_git
 import client/internal/ffi_os
+import client/project_repo
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -436,6 +437,62 @@ fn push(
       ))
     Error(reason) -> Error(Failed("git push did not run: " <> reason))
   }
+}
+
+/// A commit without its history: where it starts, what it changes and what the
+/// result is.
+pub type Change {
+  Change(
+    /// The last commit of the owner's branch that the work is built on.
+    base: String,
+    /// The tree of the commit, as Git names it.
+    tree: String,
+    /// The change from `base`, with binary files and file modes, in a form that
+    /// `git apply` takes.
+    diff: String,
+  )
+}
+
+/// Reads a commit of the host repository as a `Change`, for a server that builds
+/// it again (`client/project_handover`). The base is where the commit left the
+/// owner's `HEAD`, so what the owner merged since is no part of the diff.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_publish.take_apart(tools, "/state/projects/p1/host.git", commit)
+/// ```
+pub fn take_apart(
+  tools: Tools,
+  directory: String,
+  commit: String,
+) -> Result(Change, Failure) {
+  let read = fn(arguments) {
+    case run_git(tools, ["-C", directory, ..arguments], query_within_ms) {
+      Ok(#(0, text)) -> Ok(text)
+      Ok(#(_, _)) ->
+        Error(Failed("git could not read the commit; the daemon's log has why"))
+
+      // A file that is no UTF-8 text and no binary to Git ends here too.
+      Error(reason) ->
+        Error(Unavailable("the change can't be sent: " <> reason))
+    }
+  }
+  use base <- result.try(read(["merge-base", project_repo.base_ref, commit]))
+  use tree <- result.try(read(["rev-parse", "--verify", commit <> "^{tree}"]))
+  let base = string.trim(base)
+
+  // No setting may shape the text: a colour, another prefix or a program of
+  // somebody's would leave a diff that means something else or nothing.
+  use diff <- result.map(
+    read([
+      "-c", "core.quotePath=true", "diff-tree", "-r", "-p", "--binary",
+      "--full-index", "--no-renames", "--no-color", "--no-ext-diff",
+      "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base, commit,
+    ]),
+  )
+
+  Change(base:, tree: string.trim(tree), diff:)
 }
 
 /// The URL of an open pull request from the branch, if there is one.

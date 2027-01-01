@@ -2071,6 +2071,8 @@ fn boot_at(
         )
       },
       domain_configuration: configuration,
+      handovers: [],
+      mcp_servers: fn() { Error("this daemon has no servers") },
       worktrees_for: fn(workspace) {
         worktrees.start_with(
           worktrees.Config(
