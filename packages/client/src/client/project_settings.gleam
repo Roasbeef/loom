@@ -29,6 +29,7 @@
 //// refused instead of accepted and ignored, so a file that sets one fails at
 //// startup and not silently.
 
+import client/project_handover.{type Handover}
 import client/project_lookup.{type Lookup}
 import client/project_sources.{type Sources}
 import client/project_store
@@ -142,6 +143,9 @@ pub type Settings {
     /// The tools of MCP servers that each project's router may call
     /// (`client/project_lookup`).
     lookups: List(Lookup),
+    /// Which projects publish through a tool of an MCP server and not with this
+    /// machine's own credentials (`client/project_handover`).
+    handovers: List(Handover),
     /// Whether this machine runs project work. The scope is the daemon's, so no
     /// project, client or router can turn it back on.
     local_work: LocalWork,
@@ -171,6 +175,7 @@ pub const defaults =
     storage_mb: 5120,
     max_reminders: 50,
     lookups: [],
+    handovers: [],
     local_work: LocalWorkAllowed,
   )
 
@@ -227,7 +232,7 @@ fn from_fields(
         "source" | "rule" | "queue_limit" | "attention_limit" -> Ok(Nil)
         "router" | "jev_min_probability" | "agent" -> Ok(Nil)
         "file_mb" | "storage_mb" | "max_reminders" -> Ok(Nil)
-        "lookup" | "local_work" -> Ok(Nil)
+        "lookup" | "handover" | "local_work" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in [project]")
       }
     }),
@@ -283,6 +288,7 @@ fn from_fields(
     200,
   ))
   use lookups <- result.try(project_lookup.parse(fields, names.servers))
+  use handovers <- result.try(project_handover.parse(fields, names.servers))
   use local_work <- result.try(local_work_choice(fields))
 
   // Both commands run here, over a tree a worker wrote or beside one. A file
@@ -316,6 +322,7 @@ fn from_fields(
     storage_mb:,
     max_reminders:,
     lookups:,
+    handovers:,
     local_work:,
   ))
 }

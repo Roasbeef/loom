@@ -12073,6 +12073,12 @@ ordinary top-level worker session per ticket assignment
   that starts again takes it that the router's run had asked (`rearm_router_clock`), since no record says. Helpers
   have the lookups withheld. Tests: `project_lookup_test`, `project_lookup_host_test`, `project_book_test` and
   `project_daemon_test`, whose server is `test/support/lookup_fixture.escript`.
+- A handover (protocol-change/168) publishes one project's tickets through an MCP server's tool, for a
+  daemon that holds no key that can push. `project_start.published` picks it by the project's workspace
+  and **never falls back to `project_publish.publish`**. `project_publish.take_apart` reads the commit as its
+  base, its tree's id and a diff that no setting of the owner's shapes. `client/project_handover.publish` sends
+  them, `ask` holds one client for the one call, and `read_answer` refuses a link to another
+  repository. Tests: `project_handover_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool

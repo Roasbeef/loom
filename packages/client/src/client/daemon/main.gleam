@@ -114,6 +114,7 @@ import client/ledger_reference
 import client/ledger_rows
 import client/ledger_service.{type Service}
 import client/local_trees
+import client/mcp
 import client/membership_ledger
 import client/move_checkout
 import client/node_report
@@ -5378,6 +5379,21 @@ pub fn project_env(
     now_ms: ffi_os.system_time_ms,
     max_workers: config.projects.settings.max_workers,
     states: config.state_node,
+    handovers: config.projects.settings.handovers,
+    mcp_servers: fn() {
+      // The same reading of the file and its secrets as a machine's own servers get.
+      use machine <- result.map(executor_plane.machine(
+        config.session_defaults,
+        domain_configuration,
+        config.state_root,
+        logger,
+      ))
+
+      #(
+        machine.mcp_servers,
+        mcp.Options(..mcp.default_options(), secrets: machine.secrets),
+      )
+    },
     policy: project_host.Policy(
       place: project_place.Here,
       check: config.projects.settings.check,

@@ -126,7 +126,7 @@ is not in this list is refused.
 | `persistent` | table | Optional time and token limits per persistent run. | [`[persistent]`](#persistent) |
 | `retry` | table | Provider retry ladder. | [`[retry]`](#retry) |
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
-| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]`, `[[project.agent]]` and `[[project.lookup]]` | Worker limits, finished-work policy, event sources and who routes a project and what its router may ask (from protocol-change 106). | [`[project]`](#project) |
+| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]`, `[[project.agent]]`, `[[project.lookup]]` and `[[project.handover]]` | Worker limits, finished-work policy, event sources and who routes a project and what its router may ask (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
 | `tool_feed` | table | Who reads the record of every tool call (from protocol-change 164). | [`[tool_feed]`](#tool_feed) |
@@ -689,6 +689,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
 | `agent` | array of tables | none | at most 16 | The agents Jev may choose among for new work. See [`[[project.agent]]`](#projectagent). |
 | `lookup` | array of tables | none | at most eight tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
+| `handover` | array of tables | none | at most one for a workspace | The MCP server's tool that publishes a project's tickets. See [`[[project.handover]]`](#projecthandover). |
 
 ### Per-project settings
 
@@ -949,6 +950,25 @@ no MCP tool. Workers, helpers and routines don't get these.
   tool until you read the change with `loom project lookup <tool>` and accept it.
 - A tool that is left out is named in the log, as `project.lookup_refused`, with the reason. A change to
   this table takes effect at the daemon's next start.
+
+## `[[project.handover]]`
+
+(From protocol-change 168.) Publishes one project's tickets through a tool of an
+[`[mcp.<name>]`](#mcpname) server, and not with this machine's own Git and `gh` credentials. The host
+calls the tool. No model can.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `workspace` | string | required | an absolute path, once in the file | The project's workspace, as `loom project show` prints it. |
+| `server` | string | required | an `[mcp.<name>]` of the file | The server that pushes and opens the pull request. |
+| `tool` | string | required | a name of at most 64 bytes | The tool, by the server's own name. |
+
+- When a ticket is published doesn't change: `publish` says whether the host does it after a passing
+  check, and a person can publish a ticket otherwise.
+- The tool gets `repository`, `key`, `base`, `tree`, `diff`, `title` and `summary`, and answers `number`
+  and `url`. Protocol-change 168 says what each one means. A diff of more than 200,000 bytes isn't sent.
+- A server that can't be reached is tried again, as a failed push is. When it refuses, a person sees why.
+  Loom never pushes such a project's work itself.
 
 ## `[jev]`
 
