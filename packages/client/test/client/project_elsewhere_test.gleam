@@ -63,11 +63,12 @@ fn config(
   )
 }
 
-// A clock that runs a minute for each reading, so that a back-off is over by the
-// next tick.
+// A clock that runs three seconds for each reading, so that a back-off is over in a
+// few ticks. It counts its own readings. It once counted with the runtime's unique
+// integers, which jump by whole ranges between schedulers, and on a busy machine a
+// start's sixteen minutes were over before its refusal was read.
 fn hurried() -> fn() -> Int {
-  let start = ffi_os.system_time_ms()
-  fn() { start + ffi_os.unique_positive_integer() * 60_000 }
+  project_ports.stepping_clock(3000)
 }
 
 /// Opens ticket `t-a`, whose worker has not reported yet.
@@ -91,7 +92,7 @@ fn opened(handle: project_host.Handle) -> Nil {
 /// The worker of the ticket's first assignment stops, so the host reads its head.
 fn stops(handle: project_host.Handle) -> Nil {
   let assert poll.Answered(Nil) =
-    poll.until(within: 20_000, every: 25, attempt: fn() {
+    poll.until(within: 40_000, every: 25, attempt: fn() {
       case
         project_host.report(
           handle,
@@ -235,7 +236,7 @@ pub fn commits_that_never_come_back_fail_the_worker_in_words_test() {
 /// Waits until the ticket's own text says something.
 fn says(handle: project_host.Handle, words: String) -> Nil {
   let assert poll.Answered(Nil) =
-    poll.until(within: 20_000, every: 25, attempt: fn() {
+    poll.until(within: 40_000, every: 25, attempt: fn() {
       case project_host.ticket(handle, "t-a") {
         Ok(detail) ->
           case string.contains(json.to_string(detail), words) {
