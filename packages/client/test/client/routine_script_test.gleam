@@ -69,6 +69,48 @@ pub fn a_run_is_called_once_and_then_ended_test() {
     == routine_script.Call(2)
 }
 
+// On another machine the strand saves the facts that came with the run's message
+// before it calls the program, and reads both steps from the conversation.
+pub fn facts_are_saved_before_the_program_runs_test() {
+  let facts = "{\"run\":1}"
+  let started =
+    from(
+      Some(message.TriggerOrigin(
+        routine_script.source,
+        routine_script.trigger_of("c-7", 1),
+        "c-7",
+      )),
+      routine_script.opening(1, Some(facts)),
+    )
+  let saving = fn(is_error) {
+    message.ToolResultMessage(
+      tool_call_id: "routine-facts-1",
+      tool_name: "fs_write",
+      content: [message.ToolResultText(text: "no room", text_signature: None)],
+      details: None,
+      is_error:,
+      timestamp: 0,
+      usage: None,
+      added_tool_names: None,
+    )
+  }
+  assert routine_script.next_step("c-7", [started])
+    == routine_script.Write(1, facts)
+  assert routine_script.next_step("c-7", [started, saving(False)])
+    == routine_script.Call(1)
+
+  // A program never reads the facts of another run.
+  let assert routine_script.Close(1, project_routines.Failed(why)) =
+    routine_script.next_step("c-7", [started, saving(True)])
+  assert string.contains(why, "no room")
+  assert routine_script.next_step("c-7", [
+      started,
+      saving(False),
+      result("1", "completed", json.Null),
+    ])
+    == routine_script.Close(1, project_routines.Quiet)
+}
+
 pub fn nobody_else_starts_the_program_test() {
   let owner = from(Some(message.Origin("owner", "Owner")), "run it")
   let peer = from(Some(message.PeerOrigin("s", "main")), "routine-c-7-1")

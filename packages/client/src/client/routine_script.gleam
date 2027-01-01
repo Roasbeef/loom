@@ -9,6 +9,12 @@
 //// model. Asked what to do next, it answers with the approved program as one
 //// `code_mode` call, and once the call has its result it ends the turn.
 ////
+//// A routine in a directory of this machine finds `run.json` there, because the
+//// daemon wrote it. On another machine nobody but the session can write, so the
+//// run's message carries the text and the strand saves it first, with one
+//// `fs_write` call (protocol-change/172). The text is read back from the message
+//// and not from memory, so a session that returns after a crash writes the same.
+////
 //// ## Which requests it answers
 ////
 //// A session has one provider for every strand, and the agents a program starts
@@ -73,6 +79,14 @@ pub type Script {
 
 /// What the strand does next.
 pub type Step {
+  /// Save the facts of this run where the program reads them.
+  Write(
+    /// The run.
+    run: Int,
+    /// The text of `run.json`.
+    facts: String,
+  )
+
   /// Run the program for this run.
   Call(
     /// The run.
@@ -101,6 +115,25 @@ pub type Step {
 /// ```
 pub fn trigger_of(routine: String, run: Int) -> String {
   "routine-" <> routine <> "-" <> int.to_string(run)
+}
+
+/// The text of the message that starts a run. Its first line is for whoever reads
+/// the transcript. What follows is the `run.json` that the session has to save, for
+/// a routine whose directory this machine can't write to.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert routine_script.opening(3, option.None) == "Run 3 of this routine."
+/// ```
+pub fn opening(run: Int, facts: Option(String)) -> String {
+  let line = "Run " <> int.to_string(run) <> " of this routine."
+
+  // A routine here finds its facts in its directory and needs none in the message.
+  case facts {
+    None -> line
+    Some(text) -> line <> "\n" <> text
+  }
 }
 
 /// Whether a program can be read at all and names no foreign code, which is what
@@ -200,6 +233,7 @@ fn answer(script: Script, spec: effects.RequestSpec) -> stream.StreamHandle {
   // The project hears of the end before the session does, so that a session that
   // stops as soon as it is idle has already reported.
   let answer = case step {
+    Write(run:, facts:) -> saving(script, run, facts)
     Call(run:) -> calling(script, run)
     Close(run:, outcome:) -> {
       script.finished(run, outcome)
@@ -251,12 +285,60 @@ pub fn next_step(routine: String, context: List(AgentMessage)) -> Step {
         Error(Nil) ->
           case
             list.find(newest_first, is_from_somebody)
-            |> result.try(run_of(routine, _))
+            |> result.try(fn(found) {
+              run_of(routine, found) |> result.replace(found)
+            })
           {
-            Ok(_) -> Call(run:)
+            Ok(started) -> first_or_next(run, facts_of(started), newest_first)
             Error(Nil) -> Decline
           }
       }
+  }
+}
+
+/// The call a run is at: its facts are saved before its program is called. A
+/// program that read the facts of the run before would count from the wrong time,
+/// so facts that can't be saved end the run.
+fn first_or_next(
+  run: Int,
+  facts: Option(String),
+  newest_first: List(AgentMessage),
+) -> Step {
+  case facts {
+    None -> Call(run:)
+    Some(facts) ->
+      case list.find_map(newest_first, saved(run, _)) {
+        Error(Nil) -> Write(run:, facts:)
+        Ok(Ok(Nil)) -> Call(run:)
+        Ok(Error(why)) ->
+          Close(run:, outcome: failed("run.json can't be written: " <> why))
+      }
+  }
+}
+
+/// The facts that came with a run's message, which are all but its first line.
+fn facts_of(started: AgentMessage) -> Option(String) {
+  // A run's message is one piece of text, and anything else carries no facts.
+  let text = case started {
+    message.UserMessage(content: [message.UserText(text:, ..), ..], ..) -> text
+    _ -> ""
+  }
+
+  string.split_once(text, "\n")
+  |> result.map(fn(halves) { halves.1 })
+  |> option.from_result
+}
+
+/// How saving a run's facts went, if this message is the result of that call.
+fn saved(run: Int, each: AgentMessage) -> Result(Result(Nil, String), Nil) {
+  case each {
+    message.ToolResultMessage(tool_call_id:, content:, is_error:, ..) ->
+      case tool_call_id == facts_id(run), is_error {
+        True, False -> Ok(Ok(Nil))
+        True, True -> Ok(Error(text_of(content)))
+        False, _ -> Error(Nil)
+      }
+    _ -> Error(Nil)
   }
 }
 
@@ -388,6 +470,30 @@ fn failed(why: String) -> Outcome {
 
 fn call_id(run: Int) -> String {
   "routine-run-" <> int.to_string(run)
+}
+
+fn facts_id(run: Int) -> String {
+  "routine-facts-" <> int.to_string(run)
+}
+
+/// The answer that saves `run.json` in the directory the program starts in.
+fn saving(script: Script, run: Int, facts: String) -> AgentMessage {
+  assistant(
+    script,
+    [
+      message.AssistantToolCall(call: message.ToolCall(
+        id: facts_id(run),
+        name: "fs_write",
+        arguments: json.Object([
+          #("path", json.String("run.json")),
+          #("content", json.String(facts)),
+        ]),
+        thought_signature: None,
+        namespace: None,
+      )),
+    ],
+    message.ToolUse,
+  )
 }
 
 /// The answer that runs the program. The source goes in whole, so what ran is in

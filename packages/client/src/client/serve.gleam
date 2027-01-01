@@ -8333,6 +8333,11 @@ pub fn confinement_of(
     // A router reads its own workspace and nothing past it, here or anywhere.
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)), _ ->
       protocol.WorkspaceOnly
+
+    // The hosts a routine was approved for can't be told to another machine, and
+    // its whole network was never approved (protocol-change/172).
+    Some(project_standing.Seat(standing: project_standing.Routine(..), ..)), _
+    -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkOff -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkFull
     | Some(_), catalog.ToolNetworkProxy(..)

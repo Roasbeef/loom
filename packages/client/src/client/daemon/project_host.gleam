@@ -488,6 +488,8 @@ pub type RoutineRun {
     now_ms: Int,
     /// When the run before it began, or none for the first.
     last_ms: Option(Int),
+    /// Where it runs. A routine that has run on another machine already stays there.
+    place: Place,
   )
 }
 
@@ -4530,6 +4532,7 @@ fn propose_routine(
 ) -> Result(#(Host, String), String) {
   use program <- result.try(project_routines.drafted(host.routines, by, draft))
   use Nil <- result.try(routine_script.readable(program.source))
+  use Nil <- result.try(routine_fits(host, program))
 
   // The line number never comes twice, so it makes the routine's id.
   let id = "c-" <> int.to_string(host.last_seq + 1)
@@ -4560,11 +4563,50 @@ fn make_routine(
 /// may run, so no session of it is ever built without one.
 fn approve_routine(host: Host, id: String, by: String) -> Result(Host, String) {
   use found <- result.try(known_routine(host, id))
+  use Nil <- result.try(routine_fits(host, found.program))
   host.ports.remember_routine(id, found.program)
   record(
     host,
     project_records.RoutineApproved(id:, by:, at_ms: host.ports.now_ms()),
   )
+}
+
+/// Where the project's routines run: on this machine, unless the owner's file says
+/// that it runs no project work. Then they go where the workers go
+/// (protocol-change/172).
+fn routine_place(host: Host) -> Place {
+  case host.config.policy.local_work {
+    LocalWorkAllowed -> project_place.Here
+    LocalWorkRefused -> host.config.policy.place
+  }
+}
+
+/// Whether a program could run where this project's routines run. It is asked when
+/// one is proposed and when it is approved, so that nobody approves a schedule of
+/// failures.
+///
+/// A machine elsewhere is told to give a session its whole network or none
+/// (protocol-change/148). It can't be told which hosts were approved, so a routine
+/// there gets none.
+fn routine_fits(
+  host: Host,
+  program: project_routines.Program,
+) -> Result(Nil, String) {
+  case host.config.policy.local_work, routine_place(host), program.hosts {
+    LocalWorkAllowed, _, _ -> Ok(Nil)
+    LocalWorkRefused, project_place.Here, _ ->
+      Error(
+        project_settings.no_local_work
+        <> ", and the project names no other machine for it; set `workers_on` first",
+      )
+    LocalWorkRefused, _, [] -> Ok(Nil)
+    LocalWorkRefused, place, [_, ..] ->
+      Error(
+        "this project's routines run on `"
+        <> project_place.word(place)
+        <> "`, where they have no network, so a routine may name no hosts",
+      )
+  }
 }
 
 fn known_routine(host: Host, id: String) -> Result(Routine, String) {
@@ -4665,6 +4707,7 @@ fn run_routine(host: Host, routine: Routine, now: Int) -> Host {
           run:,
           now_ms: now,
           last_ms:,
+          place: routine_place(host),
         )
       let inbox = host.inbox
       let start = host.ports.run_routine

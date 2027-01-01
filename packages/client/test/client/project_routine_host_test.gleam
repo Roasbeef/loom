@@ -6,6 +6,7 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_place
 import client/project_records
 import client/project_routines
 import client/project_settings
@@ -53,6 +54,15 @@ fn rig(name: String) -> Rig {
 fn rig_with(
   name: String,
   launch: fn(project_host.RoutineRun) -> Result(String, String),
+) -> Rig {
+  rig_under(name, launch, project_settings.LocalWorkAllowed, project_place.Here)
+}
+
+fn rig_under(
+  name: String,
+  launch: fn(project_host.RoutineRun) -> Result(String, String),
+  local_work: project_settings.LocalWork,
+  place: project_place.Place,
 ) -> Rig {
   let directory =
     "build/project-routine-host-"
@@ -107,6 +117,8 @@ fn rig_with(
         ..project_host.idle_policy,
         check: None,
         publish: project_settings.PublishOff,
+        local_work:,
+        place:,
       ),
       ports: fn() { ports },
     )
@@ -402,4 +414,45 @@ pub fn a_restart_keeps_the_routines_and_loses_only_the_run_test() {
   let assert project_routines.Ended(outcome: project_routines.Lost(_), ..) =
     one(rig, id).last
   assert one(rig, id).failures == 0
+}
+
+// --- a daemon that runs no project work ---------------------------------------
+
+pub fn a_routine_runs_where_the_workers_do_when_none_may_run_here_test() {
+  let box = project_place.OnExecutor("box", "repo")
+  let launch = fn(run: project_host.RoutineRun) { Ok("s-" <> run.routine) }
+  let refusing =
+    rig_under("elsewhere", launch, project_settings.LocalWorkRefused, box)
+  let _ = made(refusing)
+  assert next_run(refusing).place == box
+
+  // The other machine can't be told which hosts were approved, so nobody is asked
+  // to approve any.
+  let assert Error(why) =
+    project_host.create_routine(
+      refusing.handle,
+      project_routines.Draft(..draft(), hosts: ["api.github.com"]),
+      "owner",
+    )
+  assert string.contains(why, "no network")
+  let assert Error(_) =
+    project_host.propose_or_withdraw(refusing.handle, proposal())
+
+  // Where the machine runs project work, the workers' place says nothing of it.
+  let allowing =
+    rig_under("allowed", launch, project_settings.LocalWorkAllowed, box)
+  let _ = made(allowing)
+  assert next_run(allowing).place == project_place.Here
+
+  // With no other machine named there is nowhere to run one.
+  let nowhere =
+    rig_under(
+      "nowhere",
+      launch,
+      project_settings.LocalWorkRefused,
+      project_place.Here,
+    )
+  let assert Error(why) =
+    project_host.create_routine(nowhere.handle, draft(), "owner")
+  assert string.contains(why, "workers_on")
 }
