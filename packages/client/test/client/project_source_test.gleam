@@ -2878,7 +2878,11 @@ pub fn work_nobody_asked_for_has_so_many_tokens_test() {
 // A provider may not say what was used, so the time counts as well.
 pub fn work_nobody_asked_for_has_so_much_time_test() {
   use _used, later <- stopped_by("relay-time")
+
+  // One jump of the clock is a machine that slept, and counts for little.
   later(gate.max_limited_run_ms)
+  list.repeat(Nil, gate.max_limited_run_ms / 20_000)
+  |> list.each(fn(_) { later(20_000) })
 }
 
 fn stopped_by(
@@ -2930,6 +2934,10 @@ fn stopped_by(
   let later = fn(ms) {
     process.send(rig.clock, SetTime(time(rig.clock) + ms))
     project_host.tick_now(handle)
+
+    // The tick is over once the actor answers, so each step is weighed by itself.
+    let _ = board(handle)
+    Nil
   }
   later(20_000)
   assert process.receive(stopped, 300) == Error(Nil)
@@ -2945,6 +2953,7 @@ fn stopped_by(
   assert project_host.retry(handle, ticket, "owner") == Ok(Nil)
   later(20_000)
   eventually(fn() { string.contains(board_text(handle), "person/failed") })
+  assert string.contains(board_text(handle), "nobody asked for it")
   assert !list.any(drain(rig.seen), fn(seen) {
     case seen {
       Started(_) -> True

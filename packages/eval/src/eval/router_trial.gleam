@@ -644,6 +644,7 @@ fn ports(note: String, files: List(decisions.File)) -> project_host.Ports {
   project_host.Ports(
     now_ms: ffi_os.system_time_ms,
     start_session: fn(request) { Ok("worker-" <> request.key) },
+    used_by: fn(_) { Ok(0) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
     remember_routine: fn(_, _) { Nil },

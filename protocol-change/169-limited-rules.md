@@ -56,9 +56,10 @@ join a ticket a person asked for, and a person publishes what it makes.
 **The work has an allowance.** All workers of such a ticket together may use 3,000,000 tokens, read
 from the cache or not, and be at work for an hour. The host looks every ten seconds at what each
 session's own file says was used. Past either bound the worker fails with the reason, its session is
-stopped, and the ticket waits for a person. Neither a retry nor a message starts another: the
-owner asks for the work in a post of their own, and such work has no allowance. It holds for every
-inferred ticket whose rule is not in `auto`, also after the rule is turned off.
+stopped, and the ticket waits for a person. Neither a retry nor a message of the sender's or the
+router's starts another. A message of somebody who may ask for work lifts the allowance, because
+somebody has asked for the work then. It holds for every inferred ticket of a rule that never had a
+verdict, also after the rule is turned off.
 
 **A team's members don't get the rule.** Each would have a day of its own. For the same reason a
 member's relay has `allowed` where its proposer's has `open` (168).
@@ -77,7 +78,8 @@ to get every message of the thread from a listed sender, those that were held ba
   message. The count, the jail and the missing publish bound what a wrong decision does. They
   don't make it right.
 - A worker can pass its tokens by what its agents use in ten seconds and the request that each is in.
-- The time starts again with the daemon. The tokens don't. A session whose use can't be read is
+- The time starts again with the daemon. The tokens don't. A request that fails may not say what it
+  used, and only the time bounds those. A session whose use can't be read is
   stopped.
 - The router reads what it is sent before any of this, and nothing here bounds that.
 - A flood uses up the day, and a real message after it waits for the owner.

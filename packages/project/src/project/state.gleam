@@ -862,10 +862,14 @@ fn room_of(
   }
 }
 
-/// Whether a ticket's workers have only an allowance (`gate.allowance`): its work is
-/// inferred and its rule is not in `Auto`, where a verdict speaks for it. A ticket
-/// keeps its allowance when the owner turns the rule off, and one whose first message
-/// is no longer kept has one too.
+/// Whether a ticket's workers have only an allowance (`gate.allowance`): nobody who
+/// may ask for work has written to it, and no verdict ever spoke for its rule. A
+/// ticket keeps its allowance when the owner turns the rule off, and one whose first
+/// message is no longer kept has one too.
+///
+/// A rule in `Auto` falls back to `Observe` whenever its verdict goes stale, such as
+/// on an update. What it had opened keeps running, so a rule outside `Limited` is
+/// asked for any verdict and not for a current one.
 ///
 /// ## Examples
 ///
@@ -873,15 +877,39 @@ fn room_of(
 /// // state.has_allowance(state, ticket)
 /// ```
 pub fn has_allowance(state: State, ticket: Ticket) -> Bool {
-  case ticket.mandate.strength, record(state, ticket.origin) {
-    model.Explicit, _ -> False
-    model.Inferred, Error(_) -> True
-    model.Inferred, Ok(stored) ->
+  let unasked =
+    ticket.mandate.strength == model.Inferred && !asked_for(state, ticket.id)
+
+  // The rule is the one that let the first message in.
+  case unasked, record(state, ticket.origin) {
+    False, _ -> False
+    True, Error(_) -> True
+    True, Ok(stored) ->
       case stored.trigger.inputs.rule {
         None -> True
-        Some(matched) ->
-          mode_of(state, stored.trigger.source, matched.rule) != model.Auto
+        Some(matched) -> {
+          let source = stored.trigger.source
+
+          mode_of(state, source, matched.rule) == model.Limited
+          || !dict.has_key(state.verdicts, #(source, matched.rule))
+        }
       }
+  }
+}
+
+/// Whether a message of somebody who may ask for work reached the ticket. A note that
+/// the router wrote is nobody's request.
+fn asked_for(state: State, id: TicketId) -> Bool {
+  use stored <- list.any(dict.values(state.triggers))
+
+  // The four fates are the ones of `reached_a_worker`, with the ticket they name.
+  case stored.admission, stored.fate {
+    gate.Admitted(model.Explicit, _, _), Decided(Accepted(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Attached(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Resumed(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Delivered(ticket))
+    -> ticket == id && !model.is_note(stored.trigger)
+    _, _ -> False
   }
 }
 

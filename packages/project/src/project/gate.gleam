@@ -174,13 +174,13 @@ pub fn allowance(
       Error(
         "the work used the "
         <> int.to_string(max_limited_tokens)
-        <> " tokens that it may use when nobody asked for it. Ask for it in a post to go on",
+        <> " tokens that it may use when nobody asked for it. Write to the ticket to let it go on",
       )
     False, True ->
       Error(
         "the work ran for the "
         <> int.to_string(max_limited_run_ms / 60_000)
-        <> " minutes that it may run when nobody asked for it. Ask for it in a post to go on",
+        <> " minutes that it may run when nobody asked for it. Write to the ticket to let it go on",
       )
   }
 }

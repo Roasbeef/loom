@@ -199,10 +199,22 @@ pub fn limited_lets_a_day_have_five_test() {
   assert dict.size(opens(full, "g", 2 * day).tickets)
     == gate.max_limited_a_day + 1
 
-  // Such a ticket has an allowance, also once the rule is off. Work that a person
-  // asked for has none.
+  // Such a ticket has an allowance, also once the rule is off, and until somebody
+  // who may ask for work writes to it. Work that a person asked for has none.
   let assert Ok(opened) = state.ticket(full, ticket_of("e")) as "it opened"
   assert state.has_allowance(full, opened)
+  let off =
+    run(full, [
+      event.ModeSet(world.source, world.rule, model.Off),
+    ])
+  assert state.has_allowance(off, opened)
+  let helped =
+    run(full, [
+      arrival(model.Trigger(..owner("help"), thread: model.ThreadId("th-e"))),
+    ])
+  assert fate_of(helped, "help")
+    == state.Decided(state.Delivered(ticket_of("e")))
+  assert !state.has_allowance(helped, opened)
   let asked = run(full, [arrival(owner("own")), accept("own")])
   let assert Ok(own) = state.ticket(asked, ticket_of("own")) as "it opened"
   assert !state.has_allowance(asked, own)

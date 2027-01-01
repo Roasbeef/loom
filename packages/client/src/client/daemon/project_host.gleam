@@ -2535,14 +2535,16 @@ const weigh_every_ms = 10_000
 fn weigh_when_due(host: Host, now: Int) -> Host {
   let passed = now - host.weighed.at_ms
 
-  // The first weighing after a start has no earlier one to count from.
+  // The first weighing after a start has no earlier one to count from, and a machine
+  // that slept did no work meanwhile.
   let counted = case host.weighed.at_ms {
     0 -> 0
-    _ -> passed
+    _ -> int.clamp(passed, min: 0, max: 2 * weigh_every_ms)
   }
 
-  // Only open tickets that had a worker and were not stopped are worth a read.
-  case passed < weigh_every_ms {
+  // Only open tickets that had a worker and were not stopped are worth a read. A
+  // clock that was set back makes one due.
+  case passed >= 0 && passed < weigh_every_ms {
     True -> host
     False ->
       state.tickets_oldest_first(host.engine)
@@ -2600,14 +2602,19 @@ fn weigh(host: Host, ticket: Ticket, passed: Int) -> Host {
         None -> host
       }
 
-      list.each(sessions_of(ticket), host.ports.stop_session)
-      Host(
-        ..told,
-        weighed: Weighed(
-          ..told.weighed,
-          spent: set.insert(told.weighed.spent, ticket.id.value),
-        ),
-      )
+      // A ticket with a session that did not stop is weighed again, and that is what
+      // tries the stop again.
+      case list.try_each(sessions_of(ticket), host.ports.stop_session) {
+        Error(_) -> told
+        Ok(Nil) ->
+          Host(
+            ..told,
+            weighed: Weighed(
+              ..told.weighed,
+              spent: set.insert(told.weighed.spent, ticket.id.value),
+            ),
+          )
+      }
     }
   }
 }
