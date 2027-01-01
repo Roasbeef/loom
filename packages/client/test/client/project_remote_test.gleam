@@ -15,10 +15,12 @@ import client/project_remote
 import client/project_repo
 import client/session_states.{SessionStates}
 import client/state_node
+import client/state_object
 import client/state_service
 import client/state_store
 import client/worktree_git
-import gleam/option.{None}
+import gleam/erlang/process
+import gleam/option.{None, Some}
 import gleam/string
 import host/bootstrap
 import project/model
@@ -185,6 +187,59 @@ pub fn a_worker_that_committed_nothing_is_read_as_one_here_would_be_test() {
     )
     as "the clone is read"
   assert observed(scene) == Ok(here)
+  stop(scene)
+}
+
+// A routine's tree before its second run and later ones: what the program added is
+// there, what the project gained is there, and only that was sent.
+pub fn a_routines_tree_follows_the_project_and_keeps_its_files_test() {
+  let scene = scene("remote-renew")
+  let project = scene.rig.root
+  let renew = fn(sent, states) {
+    project_remote.renew(scene.node, project, sent, states)
+  }
+  let bases = process.new_subject()
+  let watched =
+    SessionStates(..scene.states, renew: fn(state: state_object.State) {
+      process.send(bases, state.base)
+      scene.states.renew(state)
+    })
+  let first = worktree_rig.git(project, ["rev-parse", "HEAD"])
+  assert renew(None, watched) == Ok(first)
+  assert process.receive(bases, 0) == Ok(None)
+
+  // With nothing new, nothing crosses.
+  worktree_rig.write(scene.tree <> "/seen.txt", "12")
+  assert renew(Some(first), watched) == Ok(first)
+  assert process.receive(bases, 0) == Error(Nil)
+
+  let second = project_rig.commit(project, [#("new.txt", "new\n")])
+  assert renew(Some(first), watched) == Ok(second)
+  assert process.receive(bases, 0) == Ok(Some(first))
+  assert worktree_rig.git(scene.tree, ["rev-parse", "HEAD"]) == second
+  assert worktree_rig.exists(scene.tree <> "/new.txt")
+  assert simplifile.read(scene.tree <> "/seen.txt") == Ok("12")
+
+  // A project that was moved back, and a tree the program committed in, both get
+  // the whole history again and end at the project's commit.
+  worktree_rig.git(project, ["reset", "--quiet", "--hard", first])
+  assert renew(Some(second), watched) == Ok(first)
+  assert process.receive(bases, 0) == Ok(None)
+  assert !worktree_rig.exists(scene.tree <> "/new.txt")
+  worktree_rig.write(scene.tree <> "/own.txt", "own\n")
+  worktree_rig.git(scene.tree, ["add", "own.txt"])
+  worktree_rig.git(scene.tree, ["commit", "--quiet", "-m", "own"])
+  assert renew(Some(first), watched) == Ok(first)
+  assert worktree_rig.git(scene.tree, ["rev-parse", "HEAD"]) == first
+  assert simplifile.read(scene.tree <> "/seen.txt") == Ok("12")
+  assert !worktree_rig.exists(scene.tree <> "/own.txt")
+
+  // An executor that does not answer is not sent everything for it.
+  let away =
+    SessionStates(..scene.states, capture: fn(_, _) {
+      Error(session_states.Later("away"))
+    })
+  assert renew(Some(first), away) == Error("away")
   stop(scene)
 }
 
