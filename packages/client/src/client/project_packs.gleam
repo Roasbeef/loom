@@ -283,7 +283,8 @@ came to, with `conversation:ID` and `diff:ID` where its card is not enough.
 
 When a line says you may answer a message, somebody waits to hear what came of
 it. `reply` to that id with `answer`, once: what was found or done, what shows it
-and what is still open, within `may_share`. Skip it only if you send the worker on.
+and what is still open, within `may_share`. Skip it if you send the worker on, or
+if nothing is new since you last told them.
 
 Then do the first of these that fits:
 

@@ -56,4 +56,6 @@ What 158 asks of an answer holds here too: a listed sender who spoke to the agen
 - The router reads a worker's conversation in such a turn, and the worker may have read anything.
   What it writes is bounded as before, by `share` and by who is listed, and not by a check of the
   words.
+- A wake now waits until the router's last run has ended, and not only its turn. Otherwise a run that
+  had read somebody else's message could give the answer that the wake opened.
 - A turn that ends without the answer leaves it unsaid until the work moves again or somebody asks.

@@ -2815,6 +2815,13 @@ pub fn whoever_asked_hears_what_the_work_came_to_test() {
   let assert Ok(Nil) =
     project_host.report(handle, worker, tools.WorkerReport(tools.Blocked, None))
     as "the worker reports"
+
+  // The run that took the message is still going, and the answer isn't that run's
+  // to give.
+  let early = collect_from(rig, fn(_) { False }, [], 5)
+  assert !list.any(worker_got(early, "router-1"), is_news)
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  project_host.router_run_ended(handle, time(rig.clock))
   let woken =
     collect(rig, fn(seen) { worker_got(seen, "router-1") |> list.any(is_news) })
   let assert Ok(#(_, _, text)) =

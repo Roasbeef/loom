@@ -1304,11 +1304,12 @@ fn run_reply(
   let request = Reply(subject: model.TriggerId(subject), purpose:, text:)
   use Nil <- tool.or_outcome(reply(ctx, request), refusal_outcome)
 
-  // Only an answer settles its message, and the model is told so.
+  // An answer to a candidate settles it. One to whoever asked for finished work
+  // leaves the message its ticket's, so the words fit both.
   case purpose {
     Answer ->
       tool.success(
-        "answered " <> subject <> ". It is settled and opens no ticket.",
+        "answered " <> subject <> ". The answer itself opens no ticket.",
       )
     Acknowledge | Clarify | Decline ->
       tool.success("queued the reply to " <> subject <> ".")

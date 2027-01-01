@@ -2661,10 +2661,16 @@ fn sessions_of(ticket: Ticket) -> List(String) {
 /// that rest at about the same time share one. A ticket whose head the host has
 /// still to read, or whose check or publish is under way, only looks at rest.
 fn wake_when_due(host: Host, now: Int) -> Host {
+  // A run can outlive its turn, and what it read is still in front of it. The wake
+  // opens messages to one answer each, which must not be that run's to give. A run
+  // whose end never came holds the news no longer than a turn may last.
+  let quiet =
+    host.heard.1 == 0 || now - host.heard.1 > host.config.router_turn_ms
+
   // Most ticks find nothing, and the outbox is read only when one does.
-  case news.due(host.engine, now, []) {
-    [] -> host
-    [_, ..] ->
+  case news.due(host.engine, now, []), quiet {
+    [], _ | _, False -> host
+    [_, ..], True ->
       case news.due(host.engine, now, unsettled(host)) {
         [] -> host
 
@@ -5366,13 +5372,7 @@ fn may_be_told(
   trigger: model.Trigger,
   text: String,
 ) -> Result(Nil, tools.Refusal) {
-  let open =
-    list.any(host.config.policy.sources.relays, fn(relay) {
-      relay.name == trigger.source.value
-      && project_relay.listed_and_shared(relay, trigger.actor.value)
-    })
-
-  use <- bool.lazy_guard(when: !open, return: fn() {
+  use <- bool.lazy_guard(when: !listed_now(host, trigger), return: fn() {
     Error(tools.NotPermitted(
       "the owner does not let you answer the sender of "
       <> trigger.id.value
@@ -5384,6 +5384,14 @@ fn may_be_told(
     return: Error(tools.NotPermitted("the answer is too long; shorten it")),
     otherwise: fn() { Ok(Nil) },
   )
+}
+
+/// Whether a relay's table lists the sender and shares something with them now.
+fn listed_now(host: Host, trigger: model.Trigger) -> Bool {
+  list.any(host.config.policy.sources.relays, fn(relay) {
+    relay.name == trigger.source.value
+    && project_relay.listed_and_shared(relay, trigger.actor.value)
+  })
 }
 
 /// Writes a message of the router's to the owner. The text and the event that
@@ -8943,8 +8951,17 @@ fn resting(host: Host, id: String) -> Result(project_news.Resting, Nil) {
       |> option.from_result
       |> option.map(fn(check) { check.outcome }),
     askers: news.askers(host.engine, ticket.id)
+      |> list.filter(may_still_be_told(host, _))
       |> list.map(fn(id) { id.value }),
   )
+}
+
+/// Whether the table in force still lets the router answer a message. The mark the
+/// message arrived with may be older than the owner's last word on it.
+fn may_still_be_told(host: Host, id: model.TriggerId) -> Bool {
+  state.record(host.engine, id)
+  |> result.map(fn(stored) { listed_now(host, stored.trigger) })
+  |> result.unwrap(False)
 }
 
 /// What a delivery attempt came to. A failure carries the reason the session
