@@ -45,7 +45,7 @@ is covered by a plan is between the operator and Anthropic; Loom does not check.
    prompt, or the results of the calls it waits on.
 4. The program repeats the model's raw events. `client/claude_agent/reply`
    checks the model's name, takes the tool server's prefix off each tool's name,
-   and passes the events on. The Anthropic adapter folds them.
+   also where a call's arguments name a tool, and passes the events on. The Anthropic adapter folds them.
 5. The reply ends with Claude's turn, or with its tool calls. In the second case
    the program has meanwhile called the tool server
    (`client/claude_agent/tool_server`), and those calls are held open.
