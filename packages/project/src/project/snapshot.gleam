@@ -1275,6 +1275,7 @@ const refusals: List(#(String, gate.AcceptRefusal)) = [
   #("no_matching_rule", gate.NoMatchingRule),
   #("mode_is_off", gate.ModeIsOff),
   #("no_current_verdict", gate.NoCurrentVerdict),
+  #("enough_today", gate.EnoughToday),
 ]
 
 const receptions: List(#(String, model.Reception)) = [
@@ -1296,6 +1297,7 @@ const modes: List(#(String, model.Mode)) = [
   #("off", model.Off),
   #("observe", model.Observe),
   #("auto", model.Auto),
+  #("limited", model.Limited),
 ]
 
 const verdict_outcomes: List(#(String, model.VerdictOutcome)) = [

@@ -156,6 +156,50 @@ pub fn accepting_inferred_work_needs_auto_a_rule_and_a_verdict_test() {
   assert opened.demand == model.Satisfied
 }
 
+// `limited` needs no verdict and bounds the day instead. A person's own request is
+// neither counted nor stopped, and an old one makes room again.
+pub fn limited_lets_a_day_have_five_test() {
+  let limited =
+    run(fresh(), [event.ModeSet(world.source, world.rule, model.Limited)])
+  let day = 86_400_000
+  let comes = fn(current, id, at_ms) {
+    let trigger =
+      model.Trigger(
+        ..world.overheard(id, "th-" <> id),
+        actor: model.ActorId("pat-" <> id),
+        at_ms:,
+      )
+    run(current, [arrival(trigger)])
+  }
+  let opens = fn(current, id, at_ms) {
+    run(comes(current, id, at_ms), [accept(id), event.RouterTurnEnded])
+  }
+
+  let full =
+    list.index_fold(["a", "b", "c", "d", "e"], limited, fn(current, id, index) {
+      opens(current, id, day + index)
+    })
+  assert dict.size(full.tickets) == gate.max_limited_a_day
+  assert ticket(full, ticket_of("a")).mandate.strength == model.Inferred
+
+  let sixth = comes(full, "f", 2 * day - 1)
+  assert fate_of(sixth, "f")
+    == state.Decided(state.Held(state.HeldByGate(gate.EnoughToday)))
+
+  // A full day is refused to a message that was on the table before it was full.
+  let waiting = comes(limited, "z", day)
+  let filled =
+    state.State(
+      ..waiting,
+      triggers: dict.merge(full.triggers, waiting.triggers),
+    )
+  assert engine.apply(filled, accept("z"))
+    == Error(AcceptRefused(gate.EnoughToday))
+
+  assert dict.size(opens(full, "g", 2 * day).tickets)
+    == gate.max_limited_a_day + 1
+}
+
 pub fn a_changed_policy_returns_auto_to_observe_test() {
   let changed = run(automated(), [event.PolicyVersionSet("v2")])
   assert state.mode_of(changed, world.source, world.rule) == model.Observe

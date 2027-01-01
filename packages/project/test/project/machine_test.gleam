@@ -324,7 +324,7 @@ fn project_controls(current: State) -> Generator(Event) {
         #(
           2,
           qcheck.map(
-            gen.one_of([model.Off, model.Observe, model.Auto]),
+            gen.one_of([model.Off, model.Observe, model.Auto, model.Limited]),
             fn(mode) { event.ModeSet(source, world.rule, mode) },
           ),
         ),
@@ -1288,7 +1288,7 @@ fn check_inferred_delivery(
           }
         })
       let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-      let pair = state.pair(sut.state, trigger.source, rule)
+      let pair = state.pair(sut.state, trigger.source, rule, trigger.at_ms)
 
       case delivered, strength_in(next, trigger.id) {
         True, Some(model.Inferred) ->
@@ -1367,12 +1367,12 @@ fn check_gate_proceeds(
     Ok(stored) -> {
       let trigger = stored.trigger
       let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-      let pair = state.pair(before, trigger.source, rule)
+      let pair = state.pair(before, trigger.source, rule, trigger.at_ms)
       holds(
         ok: gate.acceptance(model.Inferred, pair) == gate.Proceed
           || stored.fate != state.Offered,
         tag: "inferred",
-        detail: "inferred work moved without Auto, a rule and a current verdict",
+        detail: "inferred work moved without a rule, and Auto with a verdict or Limited with room",
       )
     }
   }

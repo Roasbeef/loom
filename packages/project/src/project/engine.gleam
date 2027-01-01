@@ -300,6 +300,7 @@ fn demote_stale(current: State) -> State {
         Auto, gate.VerdictMissing -> Observe
         Auto, gate.VerdictCurrent -> Auto
         Observe, _ -> Observe
+        model.Limited, _ -> model.Limited
         model.Off, _ -> model.Off
       }
     })

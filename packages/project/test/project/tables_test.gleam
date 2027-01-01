@@ -99,10 +99,12 @@ pub fn inference_stops_past_the_generation_limit_but_explicit_work_does_not_test
 
 pub fn acceptance_follows_mode_rule_and_verdict_test() {
   let rule = Some(world.rule)
-  let pair = fn(mode, verdict) { gate.Pair(rule, mode, verdict) }
+  let pair = fn(mode, verdict) {
+    gate.Pair(rule, mode, verdict, gate.DayIsFull)
+  }
   assert gate.acceptance(
       Inferred,
-      gate.Pair(None, model.Auto, gate.VerdictCurrent),
+      gate.Pair(None, model.Auto, gate.VerdictCurrent, gate.RoomLeft),
     )
     == gate.Refuse(gate.NoMatchingRule)
   assert gate.acceptance(Inferred, pair(model.Off, gate.VerdictCurrent))
@@ -113,14 +115,24 @@ pub fn acceptance_follows_mode_rule_and_verdict_test() {
     == gate.Refuse(gate.NoCurrentVerdict)
   assert gate.acceptance(Inferred, pair(model.Auto, gate.VerdictCurrent))
     == gate.Proceed
+  assert gate.acceptance(Inferred, pair(model.Limited, gate.VerdictCurrent))
+    == gate.Refuse(gate.EnoughToday)
+  assert gate.acceptance(
+      Inferred,
+      gate.Pair(rule, model.Limited, gate.VerdictMissing, gate.RoomLeft),
+    )
+    == gate.Proceed
 }
 
 pub fn explicit_work_proceeds_in_every_mode_test() {
-  let modes = [model.Off, model.Observe, model.Auto]
+  let modes = [model.Off, model.Observe, model.Auto, model.Limited]
   let verdicts = [gate.VerdictCurrent, gate.VerdictMissing]
   list.each(modes, fn(mode) {
     list.each(verdicts, fn(verdict) {
-      assert gate.acceptance(Explicit, gate.Pair(None, mode, verdict))
+      assert gate.acceptance(
+          Explicit,
+          gate.Pair(None, mode, verdict, gate.DayIsFull),
+        )
         == gate.Proceed
     })
   })

@@ -108,7 +108,7 @@ fn consider_inferred(
 ) -> #(State, List(Effect)) {
   let trigger = stored.trigger
   let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-  let pair = state.pair(current, trigger.source, rule)
+  let pair = state.pair(current, trigger.source, rule, trigger.at_ms)
 
   // The gate's view of the pair decides whether an inferred candidate is worth
   // a router turn. One that can't become work is still worth it when the router

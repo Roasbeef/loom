@@ -212,7 +212,7 @@ fn takes(
     True, Inferred, Explicit -> False
     True, Inferred, Inferred -> {
       let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-      let pair = state.pair(current, trigger.source, rule)
+      let pair = state.pair(current, trigger.source, rule, trigger.at_ms)
       gate.acceptance(Inferred, pair) == Proceed
     }
   }

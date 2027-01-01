@@ -103,7 +103,8 @@ fn authorize(
     Admitted(strength, _, _) -> {
       let trigger = stored.trigger
       let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-      Ok(gate.acceptance(strength, state.pair(current, trigger.source, rule)))
+      let pair = state.pair(current, trigger.source, rule, trigger.at_ms)
+      Ok(gate.acceptance(strength, pair))
     }
   }
 }

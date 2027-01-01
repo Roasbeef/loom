@@ -12,8 +12,8 @@
 //// Two questions live here. `classify` answers who may start what: the
 //// authority table, plus the generation limit that stops the project's own
 //// output from feeding itself. `acceptance` answers whether an inferred
-//// trigger may become work: only in `Auto`, with a matching rule and a
-//// current passing verdict. `Observe` records what would have happened and
+//// trigger may become work: only with a matching rule, in `Auto` with a
+//// current passing verdict or in `Limited` while the day has room. `Observe` records what would have happened and
 //// acts on nothing.
 
 import gleam/option.{type Option, None, Some}
@@ -21,7 +21,7 @@ import project/model.{
   type ApprovalGrant, type Basis, type Mode, type RuleId, type Strength,
   type Trigger, ApprovalsNotGranted, Auto, Explicit, FromAddressed,
   FromAutomation, FromComposer, FromFollowUp, FromOverheard, FromRule, Inferred,
-  Observe, Off,
+  Limited, Observe, Off,
 }
 
 /// The most hops of the project's own output that may still produce inferred
@@ -141,6 +141,20 @@ pub type VerdictState {
   VerdictMissing
 }
 
+/// The most triggers of one source and rule that may reach a worker in 24 hours
+/// under `Limited`. Whoever can write to the source can use it up, so it is what a
+/// flood costs the owner at most.
+pub const max_limited_a_day: Int = 5
+
+/// Whether `Limited` still lets a trigger of the pair through today.
+pub type Room {
+  /// Fewer than `max_limited_a_day` reached a worker in the last 24 hours.
+  RoomLeft
+
+  /// That many did.
+  DayIsFull
+}
+
 /// What the gate needs to know about a source and rule pair.
 pub type Pair {
   Pair(
@@ -150,6 +164,8 @@ pub type Pair {
     mode: Mode,
     /// Whether its verdict is current.
     verdict: VerdictState,
+    /// Whether the day has room, which only `Limited` asks.
+    room: Room,
   )
 }
 
@@ -163,6 +179,9 @@ pub type AcceptRefusal {
 
   /// The pair is `Auto` without a current passing verdict.
   NoCurrentVerdict
+
+  /// The pair is `Limited` and has had its `max_limited_a_day`.
+  EnoughToday
 }
 
 /// What accepting a trigger should do.
@@ -182,18 +201,18 @@ pub type Acceptance {
 
 /// Decide whether a trigger of this strength may be accepted. Explicit
 /// requests work in every mode. Inferred ones need a matching rule and, to act,
-/// `Auto` with a current verdict.
+/// `Auto` with a current verdict or `Limited` with room in the day.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let pair = gate.Pair(option.Some(model.RuleId("r")), model.Auto, gate.VerdictMissing)
+/// let pair = gate.Pair(option.Some(model.RuleId("r")), model.Auto, gate.VerdictMissing, gate.RoomLeft)
 /// assert gate.acceptance(model.Inferred, pair)
 ///   == gate.Refuse(gate.NoCurrentVerdict)
 /// ```
 ///
 /// ```gleam
-/// let pair = gate.Pair(option.None, model.Off, gate.VerdictMissing)
+/// let pair = gate.Pair(option.None, model.Off, gate.VerdictMissing, gate.RoomLeft)
 /// assert gate.acceptance(model.Explicit, pair) == gate.Proceed
 /// ```
 pub fn acceptance(strength: Strength, pair: Pair) -> Acceptance {
@@ -201,11 +220,13 @@ pub fn acceptance(strength: Strength, pair: Pair) -> Acceptance {
     Explicit, _ -> Proceed
     Inferred, None -> Refuse(NoMatchingRule)
     Inferred, Some(_) ->
-      case pair.mode, pair.verdict {
-        Off, _ -> Refuse(ModeIsOff)
-        Observe, _ -> RecordOnly
-        Auto, VerdictCurrent -> Proceed
-        Auto, VerdictMissing -> Refuse(NoCurrentVerdict)
+      case pair.mode, pair.verdict, pair.room {
+        Off, _, _ -> Refuse(ModeIsOff)
+        Observe, _, _ -> RecordOnly
+        Auto, VerdictCurrent, _ -> Proceed
+        Auto, VerdictMissing, _ -> Refuse(NoCurrentVerdict)
+        Limited, _, RoomLeft -> Proceed
+        Limited, _, DayIsFull -> Refuse(EnoughToday)
       }
   }
 }
@@ -227,6 +248,7 @@ pub fn mode_allowed(mode: Mode, verdict: VerdictState) -> Result(Nil, Nil) {
     Auto, VerdictMissing -> Error(Nil)
     Auto, VerdictCurrent -> Ok(Nil)
     Observe, _ -> Ok(Nil)
+    Limited, _ -> Ok(Nil)
     Off, _ -> Ok(Nil)
   }
 }
