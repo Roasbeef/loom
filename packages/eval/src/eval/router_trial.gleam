@@ -479,6 +479,7 @@ fn relay(sharing: Sharing) -> project_sources.Relay {
     },
     checker: None,
     team_size: 0,
+    overheard: project_sources.LeavesOverheard,
   )
 }
 

@@ -316,6 +316,7 @@ pub fn config(
             checker: None,
             // A team of two may be asked for wherever anything may.
             team_size: 2,
+            overheard: project_sources.LeavesOverheard,
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
