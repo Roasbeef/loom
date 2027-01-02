@@ -44,8 +44,9 @@ import tom
 import tools/blob
 import tools/tool
 
-/// The most tools a project's router is given this way, over all its tables.
-pub const max_tools = 8
+/// The most tools a project's router is given this way, over all its tables. The model
+/// reads the form of each in every request.
+pub const max_tools = 16
 
 /// The most calls one run of the router makes.
 pub const calls_per_run = 8
@@ -252,7 +253,7 @@ fn lookup_from(
 
   let refusal =
     place
-    <> ".tools must be 1 to 8 names of letters, digits, `_` and `-`, at most 64 "
+    <> ".tools must be 1 to 16 names of letters, digits, `_` and `-`, at most 64 "
     <> "bytes with the server's name before them"
 
   // Both names have to be ones a provider takes, the server's own and the router's.
@@ -288,7 +289,7 @@ fn within_bounds(lookups: List(Lookup)) -> Result(Nil, String) {
   case list.drop(names, max_tools) {
     [] -> Ok(Nil)
     [_, ..] ->
-      Error("project.lookup names more than 8 tools for " <> lookup.workspace)
+      Error("project.lookup names more than 16 tools for " <> lookup.workspace)
   }
 }
 

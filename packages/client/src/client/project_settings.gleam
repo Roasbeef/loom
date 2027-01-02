@@ -29,6 +29,7 @@
 //// refused instead of accepted and ignored, so a file that sets one fails at
 //// startup and not silently.
 
+import client/project_handover.{type Handover}
 import client/project_lookup.{type Lookup}
 import client/project_sources.{type Sources}
 import client/project_store
@@ -55,6 +56,26 @@ pub type PublishMode {
   /// request for it.
   PublishPullRequest
 }
+
+/// Whether this daemon's own machine runs what a project's workers write.
+///
+/// A daemon that holds credentials a worker must never reach sends its workers
+/// to an executor (`workers_on`). That setting is one project's, a router can
+/// keep a ticket back from it, and it says nothing of the check, so none of it
+/// adds up to a promise about the machine. This does.
+pub type LocalWork {
+  /// Workers, checks, `setup` and routines may run here, in their jails.
+  LocalWorkAllowed
+
+  /// None of them does. A worker runs on an executor or not at all. What is
+  /// left here is the router, which has no shell, and the host's sandboxed Git.
+  LocalWorkRefused
+}
+
+/// The sentence a worker, a routine or a setting is refused with on a daemon
+/// that runs no project work itself.
+pub const no_local_work =
+  "this daemon runs no project work on its own machine ([project] local_work = \"refused\")"
 
 /// Who decides where an incoming message goes first.
 pub type Router {
@@ -122,6 +143,12 @@ pub type Settings {
     /// The tools of MCP servers that each project's router may call
     /// (`client/project_lookup`).
     lookups: List(Lookup),
+    /// Which projects publish through a tool of an MCP server and not with this
+    /// machine's own credentials (`client/project_handover`).
+    handovers: List(Handover),
+    /// Whether this machine runs project work. The scope is the daemon's, so no
+    /// project, client or router can turn it back on.
+    local_work: LocalWork,
   )
 }
 
@@ -148,6 +175,8 @@ pub const defaults =
     storage_mb: 5120,
     max_reminders: 50,
     lookups: [],
+    handovers: [],
+    local_work: LocalWorkAllowed,
   )
 
 /// Validates the `[project]` table of a parsed configuration document.
@@ -203,7 +232,7 @@ fn from_fields(
         "source" | "rule" | "queue_limit" | "attention_limit" -> Ok(Nil)
         "router" | "jev_min_probability" | "agent" -> Ok(Nil)
         "file_mb" | "storage_mb" | "max_reminders" -> Ok(Nil)
-        "lookup" -> Ok(Nil)
+        "lookup" | "handover" | "local_work" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in [project]")
       }
     }),
@@ -259,6 +288,18 @@ fn from_fields(
     200,
   ))
   use lookups <- result.try(project_lookup.parse(fields, names.servers))
+  use handovers <- result.try(project_handover.parse(fields, names.servers))
+  use local_work <- result.try(local_work_choice(fields))
+
+  // Both commands run here, over a tree a worker wrote or beside one. A file
+  // that asks for one and refuses the other contradicts itself.
+  use Nil <- result.try(case local_work, check, setup {
+    LocalWorkAllowed, _, _ | LocalWorkRefused, None, None -> Ok(Nil)
+    LocalWorkRefused, _, _ ->
+      Error(
+        "project.check and project.setup run on this machine, so they can't be set with project.local_work = \"refused\"",
+      )
+  })
 
   // A project that can't hold one file of the size it allows would refuse a
   // file for a reason the owner never set.
@@ -281,6 +322,8 @@ fn from_fields(
     storage_mb:,
     max_reminders:,
     lookups:,
+    handovers:,
+    local_work:,
   ))
 }
 
@@ -298,6 +341,18 @@ pub fn file_limits(settings: Settings) -> project_files.Limits {
     file_bytes: settings.file_mb * 1_048_576,
     project_bytes: settings.storage_mb * 1_048_576,
   )
+}
+
+/// `allowed` or `refused`, and `allowed` when absent.
+fn local_work_choice(
+  fields: Dict(String, tom.Toml),
+) -> Result(LocalWork, String) {
+  case dict.get(fields, "local_work") {
+    Error(Nil) -> Ok(LocalWorkAllowed)
+    Ok(tom.String("allowed")) -> Ok(LocalWorkAllowed)
+    Ok(tom.String("refused")) -> Ok(LocalWorkRefused)
+    Ok(_) -> Error("project.local_work must be \"allowed\" or \"refused\"")
+  }
 }
 
 /// `model` or `jev`, and `model` when absent.

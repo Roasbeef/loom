@@ -438,7 +438,8 @@ pub type Strength {
   /// A person asked, and the request works in every mode.
   Explicit
 
-  /// The system inferred the work; it needs `Auto`, a rule and a verdict.
+  /// The system inferred the work; it needs a rule, and `Auto` with a verdict or
+  /// `Limited` with room in the day.
   Inferred
 }
 
@@ -984,6 +985,11 @@ pub type Mode {
 
   /// Inferred work from the pair may be accepted. Needs a current verdict.
   Auto
+
+  /// Inferred work from the pair may be accepted without a verdict, a few times a
+  /// day (`gate.max_limited_a_day`). The owner takes the bound in place of the
+  /// measurement (protocol-change/169).
+  Limited
 }
 
 /// What a recorded verdict found.

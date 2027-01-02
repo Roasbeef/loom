@@ -20,7 +20,8 @@
 ////   was settled may be answered later only while a post of the owner's is there,
 ////   because the owner has then just said something: "I need to check with them"
 ////   gets its second half that way, and the router cannot write to a settled
-////   thread of its own accord.
+////   thread of its own accord. One that became work is answered when the router is
+////   told that the work came to rest, once each time (`news.askers`).
 ////
 //// ## Flow
 ////

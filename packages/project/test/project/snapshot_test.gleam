@@ -196,6 +196,15 @@ pub fn a_document_without_the_offering_reads_as_the_old_batches_test() {
   assert snapshot.decode(world.config(), older) == Ok(rich())
 }
 
+// Nor did news say whom the router had told in its turn, and then it is nobody.
+pub fn news_without_the_reports_reads_as_none_test() {
+  let begun = run(fresh(), [event.RouterHears])
+  let text = snapshot.encode(begun)
+  let older = string.replace(text, "\"reported\":[],", "")
+  assert older != text
+  assert snapshot.decode(world.config(), older) == Ok(begun)
+}
+
 pub fn an_answered_post_is_retired_as_answered_test() {
   let answered =
     run(fresh(), [

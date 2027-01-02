@@ -57,7 +57,7 @@ tools = ["list_waiting", "find_item"]
 ```
 
 `server` is an `[mcp.<name>]` of the file. The router gets `tracker_list_waiting` and
-`tracker_find_item`, and no other tool of that server. A project has at most eight. Workers, helpers and
+`tracker_find_item`, and no other tool of that server. A project has at most sixteen, which was eight at first. Workers, helpers and
 routines get none. The router's session starts the servers named for it and no others, and needs no
 code-mode toolchain for that.
 

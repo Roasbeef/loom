@@ -148,6 +148,7 @@ pub fn rule_of(preset: Preset) -> Rule {
     matches:,
     approvals: model.ApprovalsNotGranted,
     senders:,
+    from: [],
   )
 }
 

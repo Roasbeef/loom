@@ -254,7 +254,7 @@ fn note() -> Generator(event.Note) {
 /// Any event, with arbitrary text in every field.
 pub fn event() -> Generator(Event) {
   let seq = qcheck.bounded_int(0, 5)
-  let mode = one_of([model.Off, model.Observe, model.Auto])
+  let mode = one_of([model.Off, model.Observe, model.Auto, model.Limited])
   qcheck.from_generators(qcheck.return(event.RouterTurnEnded), [
     qcheck.map2(trigger(), qcheck.map(text(), ActorId), event.TriggerArrived),
     qcheck.map2(routing(), qcheck.option_from(judgement()), event.Routed),

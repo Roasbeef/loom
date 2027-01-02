@@ -39,6 +39,7 @@ import gleam/result
 import gleam/string
 import host/bootstrap
 import project/event
+import project/gate
 import project/judge
 import project/model
 import project/tape
@@ -95,6 +96,7 @@ fn rule(name: String, literal: String) -> project_sources.Rule {
     model.Observe,
     [literal],
     model.ApprovalsNotGranted,
+    [],
     [],
   )
 }
@@ -2787,6 +2789,232 @@ pub fn a_room_is_answered_within_what_the_owner_shares_test() {
   assert result.is_error(answers(handle, "r~room~2", "And again."))
 }
 
+// Somebody's message opened work and the work came to rest. The router is told,
+// with the message it may answer, and its answer goes where they asked. The
+// message stays the ticket's, so nothing beside the answer is posted.
+pub fn whoever_asked_hears_what_the_work_came_to_test() {
+  let rig =
+    with_room("relay-result", fn(relay) {
+      project_sources.Relay(
+        ..sharing(relay),
+        replies: project_sources.RepliesGoToListed,
+      )
+    })
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "find out why the parser fails"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "ada may ask for work"
+  let worker = "session-project:p1:t-r_5f_7e_5f_room_5f_7e_5f_1:1"
+  let _ = collect(rig, fn(seen) { worker_got(seen, worker) != [] })
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  let before = bridge_reads(handle, project_relay_outbox.start)
+
+  // Nobody asks the router for this: the worker stops, and that is all.
+  let assert Ok(Nil) =
+    project_host.report(handle, worker, tools.WorkerReport(tools.Blocked, None))
+    as "the worker reports"
+
+  // The run that took the message is still going, and the answer isn't that run's
+  // to give.
+  let early = collect_from(rig, fn(_) { False }, [], 5)
+  assert !list.any(worker_got(early, "router-1"), is_news)
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  project_host.router_run_ended(handle, time(rig.clock))
+  let woken =
+    collect(rig, fn(seen) { worker_got(seen, "router-1") |> list.any(is_news) })
+  let assert Ok(#(_, _, text)) =
+    worker_got(woken, "router-1") |> list.find(is_news)
+    as "the router is told"
+  assert string.contains(text, "You may answer r~room~1.")
+
+  assert answers(handle, "r~room~1", "It lacks a case.") == Ok(Nil)
+  assert result.is_error(answers(handle, "r~room~1", "It lacks a case."))
+  let read = bridge_reads(handle, project_relay_outbox.start)
+  assert list.drop(contents(read), list.length(before))
+    == [#("1", project_relay_outbox.Reply("answer", "It lacks a case."))]
+  stop(handle)
+  assert bridge_reads(start(rig), project_relay_outbox.start) == read
+}
+
+fn is_news(got: #(String, String, String)) -> Bool {
+  got.1 == "project"
+}
+
+// Under `limited` the agent the owner named opens work with no verdict, and hears that
+// it did. Another agent's message with the same words does not, and neither does a
+// stranger's. What is opened carries the mandate of inferred work.
+pub fn a_limited_rule_lets_a_named_agent_open_work_test() {
+  let roomed =
+    with_room("relay-limited", fn(relay) {
+      project_sources.Relay(..sharing(relay), bots: ["build-agent", "other"])
+    })
+  let policy = roomed.config.policy
+  let limited =
+    project_sources.Rule(
+      ..rule("reports", "new report"),
+      source: "room",
+      mode: model.Limited,
+      from: ["build-agent"],
+    )
+  let sources = project_sources.Sources(..policy.sources, rules: [limited])
+  let config =
+    project_host.Config(
+      ..roomed.config,
+      policy: project_host.Policy(..policy, sources:),
+    )
+  let rig = Rig(..roomed, config:)
+  let handle = start(rig)
+
+  let _ = relayed(handle, said("1", "build-agent", "New report 12"))
+  let _ = relayed(handle, said("2", "mallory", "New report 12"))
+  let _ = relayed(handle, said("3", "other", "New report 12"))
+  let _ =
+    collect(rig, fn(seen) {
+      project_host.router_run_ended(handle, time(rig.clock) + 1000)
+      list.contains(router_got(seen), "r~room~3")
+    })
+
+  let tells = fn(subject) {
+    project_host.queue_reply(
+      handle,
+      tools.Reply(model.TriggerId(subject), tools.Acknowledge, "Work began."),
+    )
+  }
+  assert result.is_error(tells("r~room~1"))
+  let assert Ok([tools.Declined(other), tools.Declined(stranger)]) =
+    project_host.route(handle, [accept("r~room~3"), accept("r~room~2")])
+    as "the rule names neither of them"
+  assert string.contains(other, "the gate refuses")
+  assert string.contains(stranger, "was not offered to you")
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "the rule names this one"
+  assert tells("r~room~1") == Ok(Nil)
+  assert tells("r~room~1")
+    == Error(tools.NotPermitted("you have told the sender already"))
+  assert result.is_error(tells("r~room~3"))
+  let mode = fn(handle) {
+    json.to_string(ui_projects.board_body("p1", board(handle)))
+  }
+  assert string.contains(mode(handle), "\"mode\":\"limited\"")
+  stop(handle)
+
+  // The ledger keeps the mode, and without its names the rule would be for everybody.
+  let unnamed = project_sources.Rule(..limited, mode: model.Observe, from: [])
+  let sources = project_sources.Sources(..sources, rules: [unnamed])
+  let config =
+    project_host.Config(
+      ..config,
+      policy: project_host.Policy(..policy, sources:),
+    )
+  let handle = start(Rig(..rig, config:))
+  assert string.contains(mode(handle), "\"mode\":\"observe\"")
+  assert !string.contains(mode(handle), "\"mode\":\"limited\"")
+
+  // Nobody can give it this mode back while the project runs.
+  let assert Error(words) =
+    project_host.set_mode(handle, "reports", model.Limited, "owner")
+    as "the rule has no names"
+  assert string.contains(words, "`from`")
+}
+
+// Work that a listed agent's message began has so many tokens and no more. The worker
+// is stopped while it runs, and a retry does not start another.
+pub fn work_nobody_asked_for_has_so_many_tokens_test() {
+  use used, later <- stopped_by("relay-tokens")
+  process.send(used, SetTime(gate.max_limited_tokens))
+  later(20_000)
+}
+
+// A provider may not say what was used, so the time counts as well.
+pub fn work_nobody_asked_for_has_so_much_time_test() {
+  use _used, later <- stopped_by("relay-time")
+
+  // One jump of the clock is a machine that slept, and counts for little.
+  later(gate.max_limited_run_ms)
+  list.repeat(Nil, gate.max_limited_run_ms / 20_000)
+  |> list.each(fn(_) { later(20_000) })
+}
+
+fn stopped_by(
+  name: String,
+  spend: fn(Subject(ClockMessage), fn(Int) -> Nil) -> Nil,
+) -> Nil {
+  let roomed =
+    with_room(name, fn(relay) {
+      project_sources.Relay(..sharing(relay), bots: ["build-agent"])
+    })
+  let policy = roomed.config.policy
+  let limited =
+    project_sources.Rule(
+      ..rule("reports", "new report"),
+      source: "room",
+      mode: model.Limited,
+      from: ["build-agent"],
+    )
+  let sources = project_sources.Sources(..policy.sources, rules: [limited])
+
+  // What every session is said to have used, and which were stopped.
+  let used = start_clock(gate.max_limited_tokens - 1)
+  let stopped = process.new_subject()
+  let ports = roomed.config.ports
+  let config =
+    project_host.Config(
+      ..roomed.config,
+      policy: project_host.Policy(..policy, sources:),
+      ports: fn() {
+        project_host.Ports(
+          ..ports(),
+          used_by: fn(_) { Ok(time(used)) },
+          stop_session: fn(session) {
+            process.send(stopped, session)
+            Ok(Nil)
+          },
+        )
+      },
+    )
+  let rig = Rig(..roomed, config:)
+  let handle = start(rig)
+
+  let _ = relayed(handle, said("1", "build-agent", "New report 12"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Ok([tools.Applied]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "the rule names this one"
+  eventually(fn() { string.contains(board_text(handle), "working") })
+  let later = fn(ms) {
+    process.send(rig.clock, SetTime(time(rig.clock) + ms))
+    project_host.tick_now(handle)
+
+    // The tick is over once the actor answers, so each step is weighed by itself.
+    let _ = board(handle)
+    Nil
+  }
+  later(20_000)
+  assert process.receive(stopped, 300) == Error(Nil)
+
+  spend(used, later)
+  let assert Ok(_) = process.receive(stopped, 10_000) as "the worker is stopped"
+  eventually(fn() { string.contains(board_text(handle), "person/failed") })
+  assert string.contains(board_text(handle), "nobody asked for it")
+
+  // A retry starts nobody, and the ticket says why again.
+  let ticket = model.ticket_for(model.TriggerId("r~room~1")).value
+  let _ = drain(rig.seen)
+  assert project_host.retry(handle, ticket, "owner") == Ok(Nil)
+  later(20_000)
+  eventually(fn() { string.contains(board_text(handle), "person/failed") })
+  assert string.contains(board_text(handle), "nobody asked for it")
+  assert !list.any(drain(rig.seen), fn(seen) {
+    case seen {
+      Started(_) -> True
+      Sent(..) -> False
+    }
+  })
+}
+
 // With `replies = "allowed"` as well the answer goes at once, with its ruling
 // beside it in the ledger.
 pub fn an_answer_goes_unread_when_the_table_says_so_test() {
@@ -3204,6 +3432,46 @@ pub fn a_start_goes_unread_when_the_table_says_so_test() {
   let read = bridge_reads(handle, project_relay_outbox.start)
   stop(handle)
   assert bridge_reads(start(rig), project_relay_outbox.start) == read
+}
+
+// The owner can say that a run which has read others may start one too. It is still held
+// to the table's lists, it goes out unread, and a reminder keeps the stricter rule.
+pub fn an_open_table_lets_a_run_that_read_others_start_test() {
+  let rig = with_room("starts-open", starting(project_sources.StartsOpen))
+  let handle = start(rig)
+  let _ = relayed(handle, said("1", "ada", "report 12 arrived"))
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "r~room~1") })
+
+  // This refusal shows that the run counts as one that has read others.
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.remind(
+      handle,
+      tools.SetReminder(text: "again", in_minutes: 5, every_hours: None),
+    )
+    as "a reminder keeps the stricter rule"
+
+  let opens = fn(to) {
+    project_host.start_one(
+      handle,
+      tools.Opening(
+        source: "room",
+        opens: tools.OpensThread(to),
+        title: "Hello",
+        text: "Report 12 arrived.",
+        about: None,
+      ),
+    )
+  }
+  let assert Error(tools.NotPermitted(whole_room)) = opens(None)
+    as "the whole room is on no list"
+  assert string.contains(whole_room, "`to`")
+  let assert Error(tools.NotPermitted(stranger)) = opens(Some("mallory"))
+    as "a stranger is on no list"
+  assert !string.contains(stranger, "you have read")
+
+  let assert Ok(#(_, tools.GoesOut)) = hands_off(handle, Some("r~room~1"))
+    as "the owner's table lets it"
+  assert list.length(bridge_reads(handle, project_relay_outbox.start)) == 1
 }
 
 // A teammate may ask for one, and the router may not start it on their word. Once

@@ -12,16 +12,17 @@
 //// Two questions live here. `classify` answers who may start what: the
 //// authority table, plus the generation limit that stops the project's own
 //// output from feeding itself. `acceptance` answers whether an inferred
-//// trigger may become work: only in `Auto`, with a matching rule and a
-//// current passing verdict. `Observe` records what would have happened and
+//// trigger may become work: only with a matching rule, in `Auto` with a
+//// current passing verdict or in `Limited` while the day has room. `Observe` records what would have happened and
 //// acts on nothing.
 
+import gleam/int
 import gleam/option.{type Option, None, Some}
 import project/model.{
   type ApprovalGrant, type Basis, type Mode, type RuleId, type Strength,
   type Trigger, ApprovalsNotGranted, Auto, Explicit, FromAddressed,
   FromAutomation, FromComposer, FromFollowUp, FromOverheard, FromRule, Inferred,
-  Observe, Off,
+  Limited, Observe, Off,
 }
 
 /// The most hops of the project's own output that may still produce inferred
@@ -141,6 +142,75 @@ pub type VerdictState {
   VerdictMissing
 }
 
+/// The most triggers of one source and rule that may reach a worker in 24 hours
+/// under `Limited`. Whoever can write to the source can use it up, so it is what a
+/// flood costs the owner at most.
+pub const max_limited_a_day: Int = 5
+
+/// The most tokens the workers of one ticket may use, all of them together, when
+/// the ticket began as inferred work of a rule without a verdict. Everything counts
+/// that went to the model or came from it, as `charged` weighs it, because a day's
+/// count alone does not say what a stranger's message costs.
+pub const max_limited_tokens: Int = 3_000_000
+
+/// How many tokens read from a provider's cache count as one that was not.
+const cached_per_token: Int = 10
+
+/// What a session's tokens count toward `max_limited_tokens`. Every call of a long
+/// run reads all that came before it from the cache, so those tokens grow with the
+/// square of the run and would be nearly all of the count, at a small part of the
+/// price. They count a tenth, rounded up, and so never nothing.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert gate.charged(fresh: 100, cached: 1001) == 201
+/// ```
+pub fn charged(fresh fresh: Int, cached cached: Int) -> Int {
+  fresh + { cached + cached_per_token - 1 } / cached_per_token
+}
+
+/// The longest those workers may be at work, in milliseconds. It is the bound for a
+/// provider that does not say what was used.
+pub const max_limited_run_ms: Int = 3_600_000
+
+/// Whether such a ticket's workers may go on, and if not, why, in the host's words.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert gate.allowance(tokens: 10, ran_ms: 10) == Ok(Nil)
+/// ```
+pub fn allowance(
+  tokens tokens: Int,
+  ran_ms ran_ms: Int,
+) -> Result(Nil, String) {
+  case tokens >= max_limited_tokens, ran_ms >= max_limited_run_ms {
+    False, False -> Ok(Nil)
+    True, _ ->
+      Error(
+        "the work used the "
+        <> int.to_string(max_limited_tokens)
+        <> " tokens that it may use when nobody asked for it. Write to the ticket to let it go on",
+      )
+    False, True ->
+      Error(
+        "the work ran for the "
+        <> int.to_string(max_limited_run_ms / 60_000)
+        <> " minutes that it may run when nobody asked for it. Write to the ticket to let it go on",
+      )
+  }
+}
+
+/// Whether `Limited` still lets a trigger of the pair through today.
+pub type Room {
+  /// Fewer than `max_limited_a_day` reached a worker in the last 24 hours.
+  RoomLeft
+
+  /// That many did.
+  DayIsFull
+}
+
 /// What the gate needs to know about a source and rule pair.
 pub type Pair {
   Pair(
@@ -150,6 +220,8 @@ pub type Pair {
     mode: Mode,
     /// Whether its verdict is current.
     verdict: VerdictState,
+    /// Whether the day has room, which only `Limited` asks.
+    room: Room,
   )
 }
 
@@ -163,6 +235,9 @@ pub type AcceptRefusal {
 
   /// The pair is `Auto` without a current passing verdict.
   NoCurrentVerdict
+
+  /// The pair is `Limited` and has had its `max_limited_a_day`.
+  EnoughToday
 }
 
 /// What accepting a trigger should do.
@@ -182,18 +257,18 @@ pub type Acceptance {
 
 /// Decide whether a trigger of this strength may be accepted. Explicit
 /// requests work in every mode. Inferred ones need a matching rule and, to act,
-/// `Auto` with a current verdict.
+/// `Auto` with a current verdict or `Limited` with room in the day.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let pair = gate.Pair(option.Some(model.RuleId("r")), model.Auto, gate.VerdictMissing)
+/// let pair = gate.Pair(option.Some(model.RuleId("r")), model.Auto, gate.VerdictMissing, gate.RoomLeft)
 /// assert gate.acceptance(model.Inferred, pair)
 ///   == gate.Refuse(gate.NoCurrentVerdict)
 /// ```
 ///
 /// ```gleam
-/// let pair = gate.Pair(option.None, model.Off, gate.VerdictMissing)
+/// let pair = gate.Pair(option.None, model.Off, gate.VerdictMissing, gate.RoomLeft)
 /// assert gate.acceptance(model.Explicit, pair) == gate.Proceed
 /// ```
 pub fn acceptance(strength: Strength, pair: Pair) -> Acceptance {
@@ -201,11 +276,13 @@ pub fn acceptance(strength: Strength, pair: Pair) -> Acceptance {
     Explicit, _ -> Proceed
     Inferred, None -> Refuse(NoMatchingRule)
     Inferred, Some(_) ->
-      case pair.mode, pair.verdict {
-        Off, _ -> Refuse(ModeIsOff)
-        Observe, _ -> RecordOnly
-        Auto, VerdictCurrent -> Proceed
-        Auto, VerdictMissing -> Refuse(NoCurrentVerdict)
+      case pair.mode, pair.verdict, pair.room {
+        Off, _, _ -> Refuse(ModeIsOff)
+        Observe, _, _ -> RecordOnly
+        Auto, VerdictCurrent, _ -> Proceed
+        Auto, VerdictMissing, _ -> Refuse(NoCurrentVerdict)
+        Limited, _, RoomLeft -> Proceed
+        Limited, _, DayIsFull -> Refuse(EnoughToday)
       }
   }
 }
@@ -227,6 +304,7 @@ pub fn mode_allowed(mode: Mode, verdict: VerdictState) -> Result(Nil, Nil) {
     Auto, VerdictMissing -> Error(Nil)
     Auto, VerdictCurrent -> Ok(Nil)
     Observe, _ -> Ok(Nil)
+    Limited, _ -> Ok(Nil)
     Off, _ -> Ok(Nil)
   }
 }

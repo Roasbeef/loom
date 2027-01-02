@@ -44,6 +44,7 @@ fn request(
         ["CI failure"],
         model.ApprovalsNotGranted,
         [],
+        [],
       ),
     ],
     generations: dict.new(),

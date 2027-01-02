@@ -7693,9 +7693,12 @@ fn built_in_named(
 /// and which would otherwise keep the powers of the build that made it for as
 /// long as its project lives.
 ///
-/// The pinned pack's version is the test. A router whose pack is this build's,
-/// one whose prompt an operator fixed, and every other session are left alone.
-/// An older one gets the registered tools and loses its pinned prompt in one
+/// The pinned pack's version is the first test, and the owner's instructions for
+/// the project are the second: the pinned prompt must hold the block that a render
+/// would put there now. They are compared as text, so a router pinned before this
+/// rule is held to it too. A router that passes both, one whose prompt an operator
+/// fixed, and every other session are left alone.
+/// Any other gets the registered tools and loses its pinned prompt in one
 /// write, and the render that follows pins the new words. A crash before that
 /// pin leaves a session with no prompt pinned, which renders again.
 fn renew_router(
@@ -7706,11 +7709,19 @@ fn renew_router(
 ) -> Result(Nil, String) {
   use <- bool.guard(when: !is_router(settings.project), return: Ok(Nil))
   use pinned <- result.try(system_prompt.pinned_version_in(opened))
+  use words <- result.try(system_prompt.pinned_in(opened))
+  let instructed =
+    option.map(words, system_prompt.carries_project(
+      _,
+      settings.project_instructions,
+    ))
+    |> option.unwrap(True)
 
   // The first open has no version, and neither has an operator's own prompt.
   case pinned {
     None -> Ok(Nil)
-    Some(version) if version == project_packs.router_version -> Ok(Nil)
+    Some(version) if version == project_packs.router_version && instructed ->
+      Ok(Nil)
     Some(version) -> {
       log.info(logger, "project.router_renewed", [
         field.text(key: "from", value: version),

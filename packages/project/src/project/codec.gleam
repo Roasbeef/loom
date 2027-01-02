@@ -1354,6 +1354,7 @@ const modes: List(#(String, model.Mode)) = [
   #("off", model.Off),
   #("observe", model.Observe),
   #("auto", model.Auto),
+  #("limited", model.Limited),
 ]
 
 const verdicts: List(#(String, model.VerdictOutcome)) = [

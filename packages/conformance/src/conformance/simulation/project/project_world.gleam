@@ -348,6 +348,7 @@ fn matching_all(name: String, source: String) -> project_sources.Rule {
     matches: ["please"],
     approvals: model.ApprovalsNotGranted,
     senders: [],
+    from: [],
   )
 }
 
@@ -361,6 +362,7 @@ fn ports(
   project_host.Ports(
     now_ms: fn() { read_clock(world) },
     start_session: fn(request) { Ok("session-" <> request.key) },
+    used_by: fn(_) { Ok(0) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
     remember_routine: fn(_, _) { Nil },

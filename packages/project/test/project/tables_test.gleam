@@ -3,6 +3,7 @@
 
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import project/gate
 import project/host
@@ -99,10 +100,12 @@ pub fn inference_stops_past_the_generation_limit_but_explicit_work_does_not_test
 
 pub fn acceptance_follows_mode_rule_and_verdict_test() {
   let rule = Some(world.rule)
-  let pair = fn(mode, verdict) { gate.Pair(rule, mode, verdict) }
+  let pair = fn(mode, verdict) {
+    gate.Pair(rule, mode, verdict, gate.DayIsFull)
+  }
   assert gate.acceptance(
       Inferred,
-      gate.Pair(None, model.Auto, gate.VerdictCurrent),
+      gate.Pair(None, model.Auto, gate.VerdictCurrent, gate.RoomLeft),
     )
     == gate.Refuse(gate.NoMatchingRule)
   assert gate.acceptance(Inferred, pair(model.Off, gate.VerdictCurrent))
@@ -113,14 +116,24 @@ pub fn acceptance_follows_mode_rule_and_verdict_test() {
     == gate.Refuse(gate.NoCurrentVerdict)
   assert gate.acceptance(Inferred, pair(model.Auto, gate.VerdictCurrent))
     == gate.Proceed
+  assert gate.acceptance(Inferred, pair(model.Limited, gate.VerdictCurrent))
+    == gate.Refuse(gate.EnoughToday)
+  assert gate.acceptance(
+      Inferred,
+      gate.Pair(rule, model.Limited, gate.VerdictMissing, gate.RoomLeft),
+    )
+    == gate.Proceed
 }
 
 pub fn explicit_work_proceeds_in_every_mode_test() {
-  let modes = [model.Off, model.Observe, model.Auto]
+  let modes = [model.Off, model.Observe, model.Auto, model.Limited]
   let verdicts = [gate.VerdictCurrent, gate.VerdictMissing]
   list.each(modes, fn(mode) {
     list.each(verdicts, fn(verdict) {
-      assert gate.acceptance(Explicit, gate.Pair(None, mode, verdict))
+      assert gate.acceptance(
+          Explicit,
+          gate.Pair(None, mode, verdict, gate.DayIsFull),
+        )
         == gate.Proceed
     })
   })
@@ -574,4 +587,16 @@ pub fn a_title_is_capped_and_never_empty_test() {
   use text <- qcheck.run(config(), gen.text())
   let once = model.title_text(model.title(text))
   assert model.title_text(model.title(once)) == once
+}
+
+// A run of a hundred calls reads far more from the cache than it says, and one
+// that only reads still spends its allowance.
+pub fn cached_tokens_count_a_tenth_of_an_allowance_test() {
+  assert gate.charged(fresh: 0, cached: 0) == 0
+  assert gate.charged(fresh: 0, cached: 1) == 1
+  assert gate.charged(fresh: 7, cached: 20) == 9
+  let long_run = gate.charged(fresh: 514_000, cached: 16_000_000)
+  assert gate.allowance(tokens: long_run, ran_ms: 0) == Ok(Nil)
+  let only_reads = gate.charged(fresh: 0, cached: gate.max_limited_tokens * 10)
+  assert result.is_error(gate.allowance(tokens: only_reads, ran_ms: 0))
 }

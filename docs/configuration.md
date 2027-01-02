@@ -126,7 +126,7 @@ is not in this list is refused.
 | `persistent` | table | Optional time and token limits per persistent run. | [`[persistent]`](#persistent) |
 | `retry` | table | Provider retry ladder. | [`[retry]`](#retry) |
 | `peers` | table | Default peer links (from protocol-change 077). | [`[peers]`](#peers) |
-| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]`, `[[project.agent]]` and `[[project.lookup]]` | Worker limits, finished-work policy, event sources and who routes a project and what its router may ask (from protocol-change 106). | [`[project]`](#project) |
+| `project` | table with arrays of `[[project.source]]`, `[[project.rule]]`, `[[project.agent]]`, `[[project.lookup]]` and `[[project.handover]]` | Worker limits, finished-work policy, event sources and who routes a project and what its router may ask (from protocol-change 106). | [`[project]`](#project) |
 | `jev` | table | How the daemon reaches the decision service that can route project messages first: Jev's own, or one on this machine (from protocol-changes 106 and 139). | [`[jev]`](#jev) |
 | `insights` | table | Whether the daemon is in development mode for the Insights feed (from protocol-change 135). | [`[insights]`](#insights) |
 | `tool_feed` | table | Who reads the record of every tool call (from protocol-change 164). | [`[tool_feed]`](#tool_feed) |
@@ -675,6 +675,7 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `token_ceiling` | integer | `5000000` | 1 or more | The token ceiling above which a project starts no new inferred work. Recorded in this slice; inferred work is off. |
 | `check` | string | none | a command of at most 4096 bytes | The command run against a worker's head, as `bash -c`. Unset, there is no check, and a ticket whose work is done waits for a person. A blank command is refused. The words of the command are protected paths too, so a worker cannot rewrite the script the check runs. |
 | `setup` | string | none | a command of at most 4096 bytes | The command that prepares the project's template, as `bash -c`, once per base commit. It runs in the sandbox on a clean checkout of the base commit with the network on, `HOME` inside that tree and only that tree writable, so a dependency download and every cache land in the template. Unset, there is no template: each worker and each check starts from a plain clone, offline, as before. A blank command is refused. See [The template](#the-template). |
+| `local_work` | string | `allowed` | `allowed`, `refused` | Whether this machine runs project work at all (protocol-change 167). `refused` is for a daemon that holds credentials and whose workers run on another machine through `workers_on`: a worker, a check, a setup command or a routine is then never run here, whatever a project or its router asks. A project must set `workers_on` before a ticket can start. A file that says `refused` and names a `check` or a `setup` is refused. The daemon still runs its own Git here, in the sandbox, to send a clone out and to take commits back. No project can hold this key. |
 | `protected_paths` | array of strings | `["Makefile", "GNUmakefile", "makefile", ".github/**"]` | literal paths, or a directory followed by `/**` | Files whose change keeps the check from running. There is no other pattern syntax. Matching ignores case. An empty array protects only the files `check` names. |
 | `publish` | string | `off` | `off`, `pull_request` | `pull_request` lets the host push a verified commit and open a pull request with the owning machine's credentials and `gh`, and post the router's replies to a GitHub issue or pull request as comments. `off` sends nothing outward: the ticket waits for a person with the reason shown, and a reply stays a draft on the board. |
 | `queue_limit` | integer | `100` | 1 to 10000 | The most candidates one source may hold queued for the router. Past it, an arriving inferred candidate is shed and recorded as shed, and an arriving explicit one makes room by shedding the oldest inferred one. An explicit candidate is never dropped. |
@@ -687,7 +688,8 @@ created, and opens a pull request through `gh api`. It never merges. A checkout 
 | `router` | string | `model` | `model`, `jev` | Who decides where an incoming message goes first. `model` is the router session alone, as before. `jev` asks a typed decision service first and leaves what it cannot place to the router session. It is the daemon's, not a project's. The service is Jev's own unless `[jev] service` is `local`, and Jev's own is a third party that receives the message text, so this is the owner's act and off by default. See [`[jev]`](#jev). |
 | `jev_min_probability` | integer | `80` | 51 to 100 | With `router = "jev"`, how sure Jev must be, as a percent, to attach a message to an existing ticket. The other bars are fixed in code. |
 | `agent` | array of tables | none | at most 16 | The agents Jev may choose among for new work. See [`[[project.agent]]`](#projectagent). |
-| `lookup` | array of tables | none | at most eight tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
+| `lookup` | array of tables | none | at most sixteen tools for one project | The tools of MCP servers that a project's router may call. See [`[[project.lookup]]`](#projectlookup). |
+| `handover` | array of tables | none | at most one for a workspace | The MCP server's tool that publishes a project's tickets. See [`[[project.handover]]`](#projecthandover). |
 
 ### Per-project settings
 
@@ -848,7 +850,10 @@ to agents, and then none until a person writes there.
 `starts` lets the router speak first (protocol-change 160): it opens a thread for the room or for
 one name on the lists, or hands a piece of work to one name in `bots`, whose own owner decides
 whether it is done. With `held` each waits for you beside the replies, five at most, and `loom
-project replies` shows it. It starts nothing on the word of anybody but you. Leave the key out
+project replies` shows it. It starts nothing on the word of anybody but you. With `open` (protocol-change 168) each
+goes out unread, and the router may also start one after it has read somebody else's message or
+looked something up, at most 20 in a day and each for a name on the lists. What it read may then have led to what it writes, so use
+`open` only where you would let everybody on the lists read all that the router can. Leave the key out
 until the relay you run knows the item kind `post`.
 
 Where the room's people sign what they write, `checker` names a program of yours that knows
@@ -880,7 +885,7 @@ starts again.
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
-| `starts` | string | none | `held`, `allowed` | Whether the router may open threads and hand work over here, and whether you read each one first. It needs `share`. Without it the router starts nothing. |
+| `starts` | string | none | `held`, `allowed`, `open` | Whether the router may open threads and hand work over here, and whether you read each one first. `open` also lets it start one after it has read somebody else's message. It needs `share`. Without it the router starts nothing. |
 | `checker` | array of strings | none | 1 to 16 strings of at most 4096 bytes, the first an absolute path without `..` outside `workspace` | The program, with its arguments, that says whether a message is from the name on it. Without it the relay's word is taken. |
 | `team_size` | integer | none | 1 to 8 | The most members of one team that the relay may bring. It needs `starts` and `checker`. Without it there are no teams. |
 
@@ -899,8 +904,9 @@ further. The owner's composer needs no rule and works in every mode.
 | --- | --- | --- | --- | --- |
 | `name` | string | required | letters, digits, `-`, `_`, `.`, at most 64 bytes, unique | The rule's identity in the ledger and on the board. |
 | `source` | string | required | `github`, or the `name` of a relay | The source the rule belongs to. It must have a table of its own. |
-| `mode` | string | `observe` | `off`, `observe`, `auto` | The rule's first mode. `off` ignores its inferred work. `observe` offers it to the router and records what the router would have done, without doing it; the board lists those under "would have done". `auto` is refused until the rule has a current passing verdict (see `projects.verdict`), so a rule written with it starts in `observe` unless one already exists. A change to the policy version, the router prompt or the router model makes the verdict stale and returns the rule to `observe`. A person changes the mode with `projects.set_mode`, and the change survives a restart. |
+| `mode` | string | `observe` | `off`, `observe`, `auto`, `limited` | The rule's first mode. `limited` (protocol-change 169) acts like `auto` with no verdict, needs `from`, and lets at most 5 messages in 24 hours reach a worker. The workers of one such ticket may use 3,000,000 tokens, ten cached ones counting as one, and an hour together, and are then stopped. `off` ignores its inferred work. `observe` offers it to the router and records what the router would have done, without doing it; the board lists those under "would have done". `auto` is refused until the rule has a current passing verdict (see `projects.verdict`), so a rule written with it starts in `observe` unless one already exists. A change to the policy version, the router prompt or the router model makes the verdict stale and returns the rule to `observe`. A person changes the mode with `projects.set_mode`, and the change survives a restart. |
 | `match` | array of strings | required | 1 to 16 non-empty strings of at most 200 bytes | Literal strings, compared without case. There are no patterns. |
+| `from` | array of strings | none (everybody) | at most 64 names | The senders the rule is for, by their exact names at the source. `limited` is refused without it. |
 | `approvals` | boolean | `false` | `true`, `false` | Whether work admitted by the rule may route approvals to a person. |
 
 ## `[[project.agent]]`
@@ -933,7 +939,7 @@ no MCP tool. Workers, helpers and routines don't get these.
 | --- | --- | --- | --- | --- |
 | `workspace` | string | required | an absolute path | The project's workspace, as `loom project show` prints it. |
 | `server` | string | required | an `[mcp.<name>]` of the file | The server that has the tools. |
-| `tools` | array of strings | required | 1 to 8 names, each once; eight for one project over all its tables | The tools, by the server's own names. The router calls each one `<server>_<tool>`. |
+| `tools` | array of strings | required | 1 to 16 names, each once; sixteen for one project over all its tables | The tools, by the server's own names. The router calls each one `<server>_<tool>`. |
 
 - **Name only tools that read.** Loom can't tell whether a tool writes. A stranger's message can lead
   the router to call one, so a tool that writes doesn't belong here. A credential for the server
@@ -948,6 +954,25 @@ no MCP tool. Workers, helpers and routines don't get these.
   tool until you read the change with `loom project lookup <tool>` and accept it.
 - A tool that is left out is named in the log, as `project.lookup_refused`, with the reason. A change to
   this table takes effect at the daemon's next start.
+
+## `[[project.handover]]`
+
+(From protocol-change 170.) Publishes one project's tickets through a tool of an
+[`[mcp.<name>]`](#mcpname) server, and not with this machine's own Git and `gh` credentials. The host
+calls the tool. No model can.
+
+| Key | Type | Required, default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `workspace` | string | required | an absolute path, once in the file | The project's workspace, as `loom project show` prints it. |
+| `server` | string | required | an `[mcp.<name>]` of the file | The server that pushes and opens the pull request. |
+| `tool` | string | required | a name of at most 64 bytes | The tool, by the server's own name. |
+
+- When a ticket is published doesn't change: `publish` says whether the host does it after a passing
+  check, and a person can publish a ticket otherwise.
+- The tool gets `repository`, `key`, `base`, `tree`, `diff`, `title` and `summary`, and answers `number`
+  and `url`. Protocol-change 170 says what each one means. A diff of more than 200,000 bytes isn't sent.
+- A server that can't be reached is tried again, as a failed push is. When it refuses, a person sees why.
+  Loom never pushes such a project's work itself.
 
 ## `[jev]`
 

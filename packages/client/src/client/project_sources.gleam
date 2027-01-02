@@ -22,8 +22,9 @@
 //// - `[[project.rule]]` names what an inferred trigger may become. A rule
 ////   matches when any of its literal `match` strings occurs in the trigger's
 ////   text, compared without case. There are no patterns. `mode` is `off`,
-////   `observe` or `auto` and defaults to `observe`; the composer stays
-////   explicit in every mode.
+////   `observe`, `auto` or `limited` and defaults to `observe`; the composer
+////   stays explicit in every mode. `from` names the senders it is for, which
+////   `limited` requires.
 //// - `queue_limit` and `attention_limit` of `[project]` size the engine's
 ////   overload rules (`project/queue`).
 ////
@@ -32,6 +33,16 @@
 //// A list of logins is compared by equality and never by pattern, so a name
 //// the owner did not write cannot match. Every string is bounded here, because
 //// the tables are small and a long one is a mistake.
+////
+//// ## Flow
+////
+//// `from_fields` → `source_tables` → `rule_tables` → `for_workspace` →
+//// `matching`
+////
+//// 1. `from_fields` reads the `[project]` fields once. `source_tables` gives the
+////    GitHub source and the relays, and `rule_tables` the rules.
+//// 2. `for_workspace` narrows them to what one project hears.
+//// 3. `matching` finds the rule for each message as it arrives.
 
 import gleam/dict.{type Dict}
 import gleam/list
@@ -175,6 +186,11 @@ pub type RelayStarts {
 
   /// Each goes out unread.
   StartsGo
+
+  /// Each goes out unread, and the router may also start one for a name on the lists
+  /// in a run that has read a message of somebody other than the owner, or looked
+  /// something up (protocol-change/168). A day has a limit, `project_starts.max_open_a_day`.
+  StartsOpen
 }
 
 /// What happens to a reply the router writes to a relayed message.
@@ -205,6 +221,10 @@ pub type Rule {
     /// documents. A preset (`client/project_presets`) names the classes it is
     /// for, so a stranger's text can never be admitted by it.
     senders: List(Sender),
+    /// The senders the rule applies to, by exact name. Empty is every sender the
+    /// classes let through. `limited` needs one (protocol-change/169): its day is
+    /// the owner's money, so the owner names who may spend it.
+    from: List(String),
   )
 }
 
@@ -587,15 +607,18 @@ fn starts_of(
   share: Option(String),
   place: String,
 ) -> Result(RelayStarts, String) {
-  let refusal = place <> ".starts must be \"held\" or \"allowed\""
+  let refusal = place <> ".starts must be \"held\", \"allowed\" or \"open\""
 
   // Absent is no, and so is every table from before the key.
   case dict.get(fields, "starts"), share {
     Error(Nil), _ -> Ok(StartsNothing)
     Ok(tom.String("held")), Some(_) -> Ok(StartsWait)
     Ok(tom.String("allowed")), Some(_) -> Ok(StartsGo)
-    Ok(tom.String("held")), None | Ok(tom.String("allowed")), None ->
-      Error(place <> ".starts needs a `share`, which says what may be told")
+    Ok(tom.String("open")), Some(_) -> Ok(StartsOpen)
+    Ok(tom.String("held")), None
+    | Ok(tom.String("allowed")), None
+    | Ok(tom.String("open")), None
+    -> Error(place <> ".starts needs a `share`, which says what may be told")
     Ok(_), _ -> Error(refusal)
   }
 }
@@ -616,6 +639,7 @@ fn team_size_of(
     Error(Nil), _, _ -> Ok(0)
     Ok(tom.Int(size)), StartsWait, Some(_)
     | Ok(tom.Int(size)), StartsGo, Some(_)
+    | Ok(tom.Int(size)), StartsOpen, Some(_)
       if size >= 1 && size <= max_team_size
     -> Ok(size)
     Ok(tom.Int(_)), StartsNothing, _ | Ok(tom.Int(_)), _, None ->
@@ -765,7 +789,7 @@ fn parse_rule(fields: Dict(String, tom.Toml)) -> Result(Rule, String) {
   let place = "project.rule"
   use Nil <- result.try(known_keys(
     dict.keys(fields),
-    ["name", "source", "mode", "match", "approvals"],
+    ["name", "source", "mode", "match", "approvals", "from"],
     place,
   ))
   use name <- result.try(rule_name(fields, place))
@@ -779,8 +803,32 @@ fn parse_rule(fields: Dict(String, tom.Toml)) -> Result(Rule, String) {
 
   use mode <- result.try(mode_of(fields, place))
   use matches <- result.try(literals(fields, place))
-  use approvals <- result.map(approvals_of(fields, place))
-  Rule(name:, source:, mode:, matches:, approvals:, senders: [])
+  use from <- result.try(logins(fields, "from", place))
+  use approvals <- result.try(approvals_of(fields, place))
+  let rule =
+    Rule(name:, source:, mode:, matches:, approvals:, senders: [], from:)
+  may_be(rule, mode) |> result.map(fn(_) { rule })
+}
+
+/// Whether a rule may have a mode, as far as the rule itself says. `limited` acts
+/// with no measurement behind it, so it is only for senders the owner named.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_sources.may_be(rule, model.Limited) |> result.is_error, without `from`
+/// ```
+pub fn may_be(rule: Rule, mode: Mode) -> Result(Nil, String) {
+  case mode, rule.from {
+    model.Limited, [] ->
+      Error(
+        "project.rule `"
+        <> rule.name
+        <> "` needs `from`, the names it is for, to be \"limited\"",
+      )
+    model.Limited, [_, ..] | model.Off, _ | model.Observe, _ | model.Auto, _ ->
+      Ok(Nil)
+  }
 }
 
 /// A rule's name: it becomes a ledger identity and a board word, so it is
@@ -805,7 +853,11 @@ fn mode_of(
     Ok(tom.String("off")) -> Ok(model.Off)
     Ok(tom.String("observe")) -> Ok(model.Observe)
     Ok(tom.String("auto")) -> Ok(model.Auto)
-    Ok(_) -> Error(place <> ".mode must be \"off\", \"observe\" or \"auto\"")
+    Ok(tom.String("limited")) -> Ok(model.Limited)
+    Ok(_) ->
+      Error(
+        place <> ".mode must be \"off\", \"observe\", \"auto\" or \"limited\"",
+      )
   }
 }
 
@@ -933,24 +985,25 @@ fn known_keys(
 
 /// The first rule of the list whose literals occur in `text`, compared
 /// without case. Rules are tried in file order, and only those of `source`
-/// that apply to the sender's class are considered.
+/// that apply to the sender, by class and by name, are considered.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let rule = project_sources.Rule("ci", "github", model.Observe, ["CI failure"], model.ApprovalsNotGranted, [])
-/// assert project_sources.matching([rule], "github", model.Unlisted, "ci failure on main") == Some(rule)
+/// let rule = project_sources.Rule("ci", "github", model.Observe, ["CI failure"], model.ApprovalsNotGranted, [], [])
+/// assert project_sources.matching([rule], "github", model.Unlisted, "ana", "ci failure on main") == Some(rule)
 /// ```
 pub fn matching(
   rules: List(Rule),
   source: String,
   sender: Sender,
+  name: String,
   text: String,
 ) -> Option(Rule) {
   let lowered = string.lowercase(text)
   list.find(rules, fn(rule) {
     rule.source == source
-    && applies_to(rule, sender)
+    && applies_to(rule, sender, name)
     && list.any(rule.matches, fn(literal) {
       string.contains(lowered, string.lowercase(literal))
     })
@@ -958,8 +1011,9 @@ pub fn matching(
   |> option.from_result
 }
 
-/// Whether a rule applies to a class of sender. A rule that names none applies
-/// to all of them.
-fn applies_to(rule: Rule, sender: Sender) -> Bool {
-  rule.senders == [] || list.contains(rule.senders, sender)
+/// Whether a rule applies to a sender. A rule that names no class applies to all of
+/// them, and one that names nobody to everybody.
+fn applies_to(rule: Rule, sender: Sender, name: String) -> Bool {
+  { rule.senders == [] || list.contains(rule.senders, sender) }
+  && { rule.from == [] || list.contains(rule.from, name) }
 }

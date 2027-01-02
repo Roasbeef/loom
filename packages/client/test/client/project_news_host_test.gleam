@@ -136,6 +136,9 @@ fn working(rig: Rig, post: String) -> #(model.TicketId, String) {
       }
     })
     as "the worker starts"
+
+  // No wake goes out while a run of the router's is going.
+  project_host.router_run_ended(rig.handle, clock_dial.now(rig.dial))
   #(ticket, session)
 }
 

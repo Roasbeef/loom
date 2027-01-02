@@ -14,6 +14,7 @@ import core/ids
 import core/json as core_json
 import gleam/dict
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -65,16 +66,17 @@ pub fn a_wrong_table_is_refused_test() {
       string.replace(good, "find-item", "a_b")
       <> "[[lookup]]\nworkspace = \"/work/a\"\nserver = \"tracker_a\"\ntools = [\"b\"]\n",
     ),
-    parsed(good <> nine()),
+    parsed(good <> too_many()),
   ])
   let assert Error(reason) = wrong as "the table is refused"
   assert string.contains(reason, "project.lookup")
 }
 
-/// Seven more tools for the same project, which is one too many.
-fn nine() -> String {
+/// The other tools the project could have and one more.
+fn too_many() -> String {
   let names =
-    list.map(["1", "2", "3", "4", "5", "6", "7"], fn(n) { "\"t" <> n <> "\"" })
+    list.repeat("", project_lookup.max_tools - 1)
+    |> list.index_map(fn(_, n) { "\"t" <> int.to_string(n) <> "\"" })
   "[[lookup]]\nworkspace = \"/work/a\"\nserver = \"tracker\"\ntools = ["
   <> string.join(names, ",")
   <> "]\n"

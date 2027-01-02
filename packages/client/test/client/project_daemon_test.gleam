@@ -41,6 +41,7 @@ import client/peer_mail
 import client/project_lookup
 import client/project_records
 import client/project_repo
+import client/project_settings
 import client/project_sources
 import client/project_standing
 import client/project_store
@@ -298,6 +299,64 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
   assert ticket_titles(settled) == ["fix a", "fix b"]
   stop(third)
   assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+  process.trap_exits(False)
+}
+
+// A daemon that runs no project work on its own machine starts no worker here,
+// says why on the ticket, and does not bring back one that an earlier
+// configuration started. The router, which has no shell, goes on as before.
+pub fn a_daemon_that_refuses_local_work_opens_no_worker_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-local-work")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+
+  // Started while the machine still ran workers.
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("repo")),
+    ])
+  let project = text_of(created, "project")
+  let router = text_of(created, "router_session")
+  let _ = post(daemon, project, "a", "fix a")
+  let before =
+    await_tickets(daemon, project, fn(tickets) {
+      stage_of(tickets, "fix a") == "person/answer"
+    })
+  let assert [worker] = ticket_sessions(before)
+  stop(daemon)
+
+  // The file now refuses it. The reopen brings the router back and not the worker.
+  let refusing =
+    boot_under(
+      scratch <> "/state",
+      settings(seen),
+      "",
+      project_host.Policy(
+        ..project_host.idle_policy,
+        local_work: project_settings.LocalWorkRefused,
+      ),
+    )
+  project_start.reopen(refusing.env)
+  let assert Ok(Nil) =
+    project_start.open_and_wait(refusing.ready.registry, router)
+    as "the router opens"
+  let assert Error(why) =
+    project_start.open_and_wait(refusing.ready.registry, worker)
+    as "the worker does not open, whoever asks"
+  assert string.contains(why, "local_work")
+
+  // A new ticket makes no session either.
+  let sessions = session_count(refusing)
+  let _ = post(refusing, project, "b", "fix b")
+  let _ =
+    await_tickets(refusing, project, fn(tickets) {
+      stage_of(tickets, "fix b") == "person/failed"
+    })
+  assert session_count(refusing) == sessions
+  stop(refusing)
   process.trap_exits(False)
 }
 
@@ -1527,6 +1586,66 @@ pub fn an_interrupted_project_or_worker_is_made_on_the_next_try_test() {
   process.trap_exits(False)
 }
 
+// A worker on an executor is registered under a workspace's name, which no
+// domain shared by a directory may hold. No executor answers here, so the start
+// itself fails, and what is judged is the registration it leaves behind.
+pub fn a_worker_on_an_executor_is_registered_by_its_workspaces_name_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-remote-worker")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let daemon =
+    boot_configured(
+      scratch <> "/state",
+      settings(process.new_subject()),
+      scratch <> "/loom.toml",
+    )
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("remote")),
+      ]),
+      "project",
+    )
+  let _ =
+    command(daemon, "projects.set_settings", [
+      #("project", json.String(project)),
+      #("revision", json.Int(0)),
+      #(
+        "changes",
+        json.Array([
+          json.Object([
+            #("key", json.String("workers_on")),
+            #("value", json.Array([json.String("builder/repo")])),
+          ]),
+        ]),
+      ),
+    ])
+  let _ = post(daemon, project, "a", "fix a")
+
+  // The worker's key is made from its ticket, so the row can be asked for.
+  let ticket = project_model.ticket_for(project_model.TriggerId("a"))
+  let key =
+    project_model.request_key(project_model.ProjectId(project), ticket, 1)
+  let registered = fn() {
+    manager.with_catalogue(daemon.ready.registry, fn(store) {
+      catalogue.by_request_key(store, key)
+    })
+  }
+  let assert poll.Answered(registration) =
+    poll.until(within: 20_000, every: 50, attempt: fn() {
+      case registered() {
+        Ok(Ok(found)) -> poll.Done(found)
+        Ok(Error(_)) | Error(_) -> poll.Retry
+      }
+    })
+    as "the worker's session is registered"
+  assert registration.workspace == "repo"
+  assert registration.executor == "builder"
+  stop(daemon)
+  process.trap_exits(False)
+}
+
 // The session a creation leaves behind when it stops right after reserving.
 fn reserved(
   daemon: Daemon,
@@ -1927,7 +2046,7 @@ fn boot_at(
       root.Config(state, "Owner", 8, limits.defaults),
       manager.Assembly(
         domain_build: domain,
-        build: assemble(book, settings, shared_files(state)),
+        build: assemble(book, settings, shared_files(state), policy.local_work),
         drain: serve.drain_resident,
         fatal: serve.resident_children,
       ),
@@ -1952,6 +2071,8 @@ fn boot_at(
         )
       },
       domain_configuration: configuration,
+      handovers: [],
+      mcp_servers: fn() { Error("this daemon has no servers") },
       worktrees_for: fn(workspace) {
         worktrees.start_with(
           worktrees.Config(
@@ -2129,6 +2250,7 @@ fn assemble(
   book: project_book.Book,
   base: serve.Settings,
   files: project_store.Store,
+  local_work: project_settings.LocalWork,
 ) -> fn(
   catalogue.Registration,
   storage_domain.Domain,
@@ -2186,6 +2308,7 @@ fn assemble(
           "count_items", "write_item",
         ])
       }),
+      local_work,
     ))
     let seated = case seat {
       Some(found) -> serve.seat_project(settings, found)
@@ -3513,6 +3636,104 @@ pub fn a_router_of_an_earlier_build_is_brought_up_to_this_one_test() {
     }
   })
   stop(daemon)
+}
+
+// A router's prompt holds the owner's instructions. New ones reach it with the
+// next message, in the same daemon, and taking them back does too.
+pub fn a_router_reads_its_projects_new_instructions_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-reinstructed-router")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let daemon = boot(scratch <> "/state", seen)
+  let created =
+    command(daemon, "projects.create", [
+      #("workspace", json.String(repository)),
+      #("name", json.String("Loom")),
+    ])
+  let project = text_of(created, "project")
+  let block = "<instructions origin=project"
+
+  // The script's answers are beside the point: what counts is the prompt that
+  // the router is asked under.
+  let first = asked_under(daemon, project, seen, "a", fn(_) { True })
+  assert !string.contains(first, block)
+
+  reinstruct(daemon, project, "Answer in French.")
+  let _ =
+    asked_under(daemon, project, seen, "b", string.contains(
+      _,
+      "Answer in French.",
+    ))
+
+  // Words that a render tidies are found in the prompt all the same.
+  reinstruct(daemon, project, "Answer in Dutch.  \r\n\n\nAlways.")
+  let third =
+    asked_under(daemon, project, seen, "c", string.contains(
+      _,
+      "Answer in Dutch.",
+    ))
+  assert !string.contains(third, "Answer in French.")
+
+  // With none, no block is left.
+  reinstruct(daemon, project, "")
+  let _ =
+    asked_under(daemon, project, seen, "d", fn(system) {
+      !string.contains(system, block)
+    })
+  stop(daemon)
+}
+
+/// Writes a project's instructions as its owner does.
+fn reinstruct(daemon: Daemon, project: String, words: String) -> Nil {
+  let id = #("project", json.String(project))
+  let held = command(daemon, "projects.get", [id])
+  let _ =
+    command(daemon, "projects.update", [
+      id,
+      #("revision", field(held, "revision")),
+      #("instructions", json.String(words)),
+    ])
+  Nil
+}
+
+/// Posts until the router is asked under a prompt that fits, and answers it. A post
+/// that meets a run still going is asked under the old prompt, so one may not do.
+fn asked_under(
+  daemon: Daemon,
+  project: String,
+  seen: Subject(Seen),
+  name: String,
+  fits: fn(String) -> Bool,
+) -> String {
+  let outcome =
+    poll.until(within: 90_000, every: 250, attempt: fn() {
+      let id = name <> int.to_string(ffi_os.system_time_ms())
+      let _ = post(daemon, project, id, "how many items wait?")
+      case next_fitting(seen, fits) {
+        Ok(system) -> poll.Done(system)
+        Error(Nil) -> poll.Retry
+      }
+    })
+  let assert poll.Answered(system) = outcome
+    as "the router is asked under the prompt it should have"
+  system
+}
+
+/// The next prompt that fits, or nothing once the router has been quiet a while.
+fn next_fitting(
+  seen: Subject(Seen),
+  fits: fn(String) -> Bool,
+) -> Result(String, Nil) {
+  use next <- result.try(process.receive(seen, 4000))
+  case next {
+    Prompted(system:) ->
+      case fits(system) {
+        True -> Ok(system)
+        False -> next_fitting(seen, fits)
+      }
+    _ -> next_fitting(seen, fits)
+  }
 }
 
 // Writes the router's session back to what an earlier build left: its prompt,

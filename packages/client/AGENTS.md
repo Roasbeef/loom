@@ -11990,7 +11990,10 @@ ordinary top-level worker session per ticket assignment
   helper finishing would end the turn under the router. `renew_router` runs before the
   pinned prompt is read and reseats a router whose pinned pack is not
   `project_packs.router_version`, so **a change to the router's pack must change that
-  version**. A prompt an operator fixed has no version and is left alone.
+  version**. It reseats one too whose pinned prompt lacks the project's current
+  instructions (`system_prompt.carries_project`), and `project_host.current_router` stops
+  the session before a batch under changed ones, so that the delivery opens it again.
+  A prompt an operator fixed has no version and is left alone.
 - `project_repo.land` puts a ticket's commit on `project/<ticket>` of the owner's own
   repository (protocol-change/143). **It is the only code that writes that
   repository**: unforced, unhooked, and refused by Git for a checked-out branch. The
@@ -12073,6 +12076,12 @@ ordinary top-level worker session per ticket assignment
   that starts again takes it that the router's run had asked (`rearm_router_clock`), since no record says. Helpers
   have the lookups withheld. Tests: `project_lookup_test`, `project_lookup_host_test`, `project_book_test` and
   `project_daemon_test`, whose server is `test/support/lookup_fixture.escript`.
+- A handover (protocol-change/170) publishes one project's tickets through an MCP server's tool, for a
+  daemon that holds no key that can push. `project_start.published` picks it by the project's workspace
+  and **never falls back to `project_publish.publish`**. `project_publish.take_apart` reads the commit as its
+  base, its tree's id and a diff that no setting of the owner's shapes. `client/project_handover.publish` sends
+  them, `ask` holds one client for the one call, and `read_answer` refuses a link to another
+  repository. Tests: `project_handover_test`.
 - The live lane of a verdict asks a scratch judgement session, not the router.
   `client/project_judge_session` opens one in-memory `harness` session per trial with
   the router's pack and resolved model (`serve.routed_identity`) and the one tool
@@ -12192,8 +12201,15 @@ ordinary top-level worker session per ticket assignment
   back, so never move that branch. `project_host` runs both ports in `in_task` for such a session
   (`start_elsewhere`, `observe_elsewhere`; messages `StartSettled`, `HeadSettled`) and asks
   `Ports.place_of` and not the setting. `Env.states` is the daemon's `StateNode`; `start_states`
-  makes a real one when the daemon has an executor. Tests: `project_remote_test` (real executor
+  makes a real one when the daemon has an executor, and it reads `Config.executors` too, because the
+  link registry has no untrusted row until the links start. A session elsewhere is registered
+  `SessionOnly` (`project_start.domain_scope`). Tests: `project_remote_test` (real executor
   host) and `project_elsewhere_test` (the actor).
+- No project work here (protocol-change/167): `[project] local_work = "refused"` is
+  `project_settings.LocalWork` in `Policy`. `project_start.seat` refuses a worker here and a routine,
+  `may_run` refuses `runs: here`, `local_refusal` refuses a held check, setup or `here`, `in_force`
+  masks held ones, and `new_session` fails such a worker at once. A new way to run a program for a
+  project on this machine must ask `Policy.local_work`.
 - Settings held per project (protocol-change/106, "settings held per project"): `[project]` is the
   daemon's default and `check`, `setup`, `publish`, `max_workers` and `protected_paths` (and, with no key
   in the file, `github_replies` and `workers_on`) are also

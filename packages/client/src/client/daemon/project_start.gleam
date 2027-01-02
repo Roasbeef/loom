@@ -45,6 +45,7 @@
 //// widen to the Git directory that file names.
 
 import broker/policy
+import client/catalog
 import client/daemon/manager
 import client/daemon/profiles
 import client/daemon/project_book.{type Book}
@@ -59,8 +60,10 @@ import client/goalstate
 import client/install
 import client/internal/ffi_os
 import client/jev as transport
+import client/mcp
 import client/peer_mail
 import client/project_checker
+import client/project_handover
 import client/project_jail
 import client/project_judge
 import client/project_judge_session
@@ -92,6 +95,7 @@ import client/worktrees.{type Worktrees}
 import core/agency_limits
 import core/ids
 import core/json
+import core/message
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -100,7 +104,10 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam_mcp/json as mcp_json
+import gleam_mcp/protocol as mcp_protocol
 import host/bootstrap
+import project/gate
 import project/model
 import project/policy as project_policy
 import simplifile
@@ -145,6 +152,11 @@ pub type Env {
     /// What moves a repository to another machine and commits back, for a
     /// project whose workers run elsewhere.
     states: StateNode,
+    /// The projects that publish through a tool of an MCP server.
+    handovers: List(project_handover.Handover),
+    /// The configured MCP servers and how to start one, read when a publish needs
+    /// them, so that no secret of theirs is held in between.
+    mcp_servers: fn() -> Result(#(List(catalog.McpServer), mcp.Options), String),
     /// Where startup reports.
     logger: Logger,
   )
@@ -825,20 +837,47 @@ fn tokens_of(env: Env, project: String) -> Result(Int, String) {
     |> result.try(option.to_result(_, "there is no such project")),
   )
   use sessions <- result.map(sessions_of(env, found))
-  list.filter_map(sessions, fn(session) {
-    use view <- result.try(
-      manager.get(env.registry, session) |> result.replace_error(Nil),
-    )
-    use id <- result.try(
-      ids.parse_session_id(session) |> result.replace_error(Nil),
-    )
-    use used <- result.map(
-      sqlite.usage_at(path: view.registration.path, session: id)
-      |> result.replace_error(Nil),
-    )
-    used.input + used.output + used.cache_read + used.cache_write
-  })
+  list.filter_map(sessions, session_tokens(env.registry, _))
   |> int.sum
+}
+
+/// The tokens one saved session used, what came from a provider's cache included.
+fn session_tokens(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Int, Nil) {
+  use used <- result.map(session_usage(registry, session))
+  used.input + used.output + used.cache_read + used.cache_write
+}
+
+/// What one saved session's tokens count toward the allowance of work that nobody
+/// asked for, where the cache weighs less.
+fn session_charge(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(Int, Nil) {
+  use used <- result.map(session_usage(registry, session))
+  gate.charged(
+    fresh: used.input + used.output + used.cache_write,
+    cached: used.cache_read,
+  )
+}
+
+/// What one saved session used. The read takes no lease, so it does not hold up a
+/// session that is running.
+fn session_usage(
+  registry: manager.Manager(serve.Resident),
+  session: String,
+) -> Result(message.Usage, Nil) {
+  use view <- result.try(
+    manager.get(registry, session) |> result.replace_error(Nil),
+  )
+  use id <- result.try(
+    ids.parse_session_id(session) |> result.replace_error(Nil),
+  )
+
+  sqlite.usage_at(path: view.registration.path, session: id)
+  |> result.replace_error(Nil)
 }
 
 /// Takes a team that a relay brought, once the owner's own program says that the owner
@@ -1096,6 +1135,10 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
     rest_routine: fn(routine) { rest_routine(env, project.id, routine) },
     open_session: fn(session) { open_and_wait(env.registry, session) },
     stop_session: fn(session) { stop_one(env.registry, session) },
+    used_by: fn(session) {
+      session_charge(env.registry, session)
+      |> result.replace_error("its session's file can't be read")
+    },
     release_worktree: fn(request) {
       use trees <- result.try(trees)
       release_tree(layout, trees, request)
@@ -1146,7 +1189,7 @@ fn ports_for(env: Env, project: catalogue.Project) -> project_host.Ports {
           ))
       }
     },
-    publish: fn(request) { published(layout, request) },
+    publish: fn(request) { published(env, project, layout, request) },
     land: fn(ticket, commit) {
       use trees <- result.try(trees)
       project_repo.land(trees, layout, ticket, commit)
@@ -1563,13 +1606,17 @@ pub fn run_check_from(
 }
 
 /// Pushes a verified commit and opens its pull request, with the daemon's own
-/// credentials. The push is from the host repository to the URL pinned when
-/// the project was created. The title and body arrive built, and the commit is
-/// checked once more before it becomes part of a command line.
+/// credentials, or through the server the owner named for this project. The push is
+/// from the host repository to the URL pinned when the project was created. The
+/// title and body arrive built, and the commit is checked once more before it
+/// becomes part of a command line.
 fn published(
+  env: Env,
+  project: catalogue.Project,
   layout: project_repo.Layout,
   request: project_host.PublishRequest,
 ) -> project_host.Published {
+  // Nothing is run for a commit name that isn't one, or with no pinned remote.
   case
     project_repo.commit_name(request.commit),
     project_repo.pinned_url(layout)
@@ -1579,25 +1626,61 @@ fn published(
       project_host.Unavailable(
         "the owner's checkout had no usable origin remote when the project was created",
       )
-    Ok(Nil), Ok(url) ->
-      case
-        project_publish.publish(
-          project_publish.tools(),
-          project_publish.Repository(
-            directory: project_repo.host_path(layout),
-            url:,
-          ),
-          request.branch,
-          request.commit,
-          request.title,
-          request.body,
-        )
+    Ok(Nil), Ok(url) -> {
+      let directory = project_repo.host_path(layout)
+
+      // A project with a handover never falls back to this machine's credentials:
+      // its owner chose the server because it checks what it is given.
+      let outcome = case
+        project_handover.for_workspace(env.handovers, project.workspace)
       {
+        Error(Nil) ->
+          project_publish.publish(
+            project_publish.tools(),
+            project_publish.Repository(directory:, url:),
+            request.branch,
+            request.commit,
+            request.title,
+            request.body,
+          )
+        Ok(handover) ->
+          project_handover.publish(
+            handover,
+            handing(env, handover, _),
+            project_publish.tools(),
+            project_handover.Work(
+              directory:,
+              url:,
+              project: project.id,
+              ticket: request.ticket,
+              commit: request.commit,
+              title: request.title,
+              body: request.body,
+            ),
+          )
+      }
+
+      // A failure that may pass is tried again. The other kind goes to a person.
+      case outcome {
         Ok(url) -> project_host.Opened(url)
         Error(project_publish.Unavailable(why)) -> project_host.Unavailable(why)
         Error(project_publish.Failed(why)) -> project_host.PublishFailed(why)
       }
+    }
   }
+}
+
+/// The one call of a handover, over the servers as the configuration has them now.
+fn handing(
+  env: Env,
+  handover: project_handover.Handover,
+  arguments: mcp_json.JsonValue,
+) -> Result(mcp_protocol.CallToolResult, project_publish.Failure) {
+  use #(servers, options) <- result.try(
+    env.mcp_servers() |> result.map_error(project_publish.Failed),
+  )
+
+  project_handover.ask(handover, servers, options, arguments)
 }
 
 /// A worker session in a clone of the project's checkout. Cloning twice adopts
@@ -1647,7 +1730,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1666,7 +1749,7 @@ fn start_worker(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
@@ -1678,6 +1761,27 @@ fn start_worker(
     project_place.Here -> Ok(registration.id)
     project_place.OnExecutor(..) | project_place.InPool(..) ->
       furnished(env, registration.id, clone)
+  }
+}
+
+/// The memory domain a worker's session is registered under. One on this machine
+/// shares the domain of the directory it works in. One elsewhere names a
+/// workspace and has no path here, and two executors may use the same name, so the
+/// domain store holds it for the session alone, as it does for any session placed
+/// on an executor.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert project_start.domain_scope(project_place.Here)
+///   == domain.WorkspacePrivate
+/// ```
+@internal
+pub fn domain_scope(place: Place) -> domain.Scope {
+  case place {
+    project_place.Here -> domain.WorkspacePrivate
+    project_place.OnExecutor(..) | project_place.InPool(..) ->
+      domain.SessionOnly
   }
 }
 
@@ -2200,7 +2304,7 @@ fn catalogue_text(error: catalogue.Error) -> String {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_start.seat(registry, book, session_id, policy, [])
+/// // project_start.seat(registry, book, session_id, policy, [], project_settings.LocalWorkAllowed)
 /// ```
 pub fn seat(
   registry: manager.Manager(serve.Resident),
@@ -2208,6 +2312,7 @@ pub fn seat(
   session: String,
   owner: policy.SandboxPolicy,
   lookups: List(project_lookup.Lookup),
+  local_work: project_settings.LocalWork,
 ) -> Result(Option(project_standing.Seat), String) {
   use standing <- result.try(standing_of(registry, session))
 
@@ -2225,7 +2330,12 @@ pub fn seat(
   case seated {
     None -> Ok(None)
     Some(project) -> {
-      use Nil <- result.try(sound_workspace(registry, standing, session))
+      use Nil <- result.try(sound_workspace(
+        registry,
+        standing,
+        session,
+        local_work,
+      ))
 
       // The session may outlive the actor, so the seat holds a lookup and not
       // the handle; only the workspace, which never changes, is read now.
@@ -2603,10 +2713,15 @@ fn script_of(
 /// policy rule for ordinary sessions. A routine's program writes to its
 /// workspace too, so its directory is held to the same. Routers and ordinary
 /// sessions are not the host's clones and are not examined.
+///
+/// This is also where a daemon that runs no project work refuses it. Every build
+/// of a worker or a routine passes here: a first start, a resumed ticket, a
+/// reopen at boot and a person opening a saved session.
 fn sound_workspace(
   registry: manager.Manager(serve.Resident),
   standing: project_standing.Standing,
   session: String,
+  local_work: project_settings.LocalWork,
 ) -> Result(Nil, String) {
   // The host made these two workspaces, and jailed code writes to both.
   case standing {
@@ -2619,12 +2734,15 @@ fn sound_workspace(
       // A worker elsewhere has no directory here to have replaced. Its executor
       // made the tree and derives the jail from its own record of it.
       case place_in(view.registration) {
-        project_place.Here ->
+        project_place.Here -> {
+          use Nil <- result.try(works_here(local_work))
           project_repo.sound_clone(view.registration.workspace)
+        }
         project_place.OnExecutor(..) | project_place.InPool(..) -> Ok(Nil)
       }
     }
     project_standing.Routine(..) -> {
+      use Nil <- result.try(works_here(local_work))
       use view <- result.try(
         manager.get(registry, session)
         |> result.map_error(fn(error) { string.inspect(error) }),
@@ -2634,6 +2752,14 @@ fn sound_workspace(
     project_standing.Router(..)
     | project_standing.Ordinary
     | project_standing.Member(..) -> Ok(Nil)
+  }
+}
+
+/// Whether this machine runs project work, as the refusal of what would.
+fn works_here(local_work: project_settings.LocalWork) -> Result(Nil, String) {
+  case local_work {
+    project_settings.LocalWorkAllowed -> Ok(Nil)
+    project_settings.LocalWorkRefused -> Error(project_settings.no_local_work)
   }
 }
 

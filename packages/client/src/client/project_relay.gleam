@@ -281,7 +281,7 @@ pub fn arrival(
       inputs: model.Inputs(
         sender:,
         addressing: delivery.addressing,
-        rule: rule_for(rules, relay, sender, body),
+        rule: rule_for(rules, relay, sender, name, body),
         answers: answers_to(relay, sender, delivery.addressing),
       ),
       generation: 0,
@@ -328,9 +328,10 @@ fn rule_for(
   rules: List(Rule),
   relay: Relay,
   sender: model.Sender,
+  name: String,
   body: String,
 ) -> Option(model.RuleMatch) {
-  project_sources.matching(rules, relay.name, sender, body)
+  project_sources.matching(rules, relay.name, sender, name, body)
   |> option.map(fn(rule) {
     model.RuleMatch(model.RuleId(rule.name), rule.approvals)
   })
