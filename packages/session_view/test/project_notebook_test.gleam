@@ -70,6 +70,7 @@ pub fn a_note_is_read_with_what_the_owner_said_test() {
         "m-1",
         "Releases go out on Fridays.",
         "we ship fridays",
+        option.None,
       ),
     ]
   assert project_notebook.notes(json.Null) == []

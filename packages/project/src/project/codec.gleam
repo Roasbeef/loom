@@ -644,6 +644,10 @@ fn inputs_json(inputs: Inputs) -> Json {
     model.AnswersWithheld -> json.object(read)
     model.AnswersAllowed ->
       json.object(list.append(read, [#("answers", json.string("allowed"))]))
+    model.Overheard ->
+      json.object(list.append(read, [#("answers", json.string("overheard"))]))
+    model.OverheardMayAnswer ->
+      json.object(list.append(read, [#("answers", json.string("chime_in"))]))
   }
 }
 
@@ -664,7 +668,11 @@ fn inputs_decoder() -> Decoder(Inputs) {
     "answers",
     model.AnswersWithheld,
     word_decoder(
-      [#("allowed", model.AnswersAllowed)],
+      [
+        #("allowed", model.AnswersAllowed),
+        #("overheard", model.Overheard),
+        #("chime_in", model.OverheardMayAnswer),
+      ],
       model.AnswersWithheld,
       "Answers",
     ),

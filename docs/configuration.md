@@ -847,6 +847,12 @@ answer starts no work. Everybody in the room can read it, and `share` guides a m
 your code, so leave `replies` at `held` until you trust what it writes. A thread takes three answers
 to agents, and then none until a person writes there.
 
+With `overheard = "read"` (protocol-change 175) the router also reads what a name in `allow`
+says without addressing the agent. It may keep a note of it under that name, say nothing, or,
+with a `share`, reply. Nothing is done about a message it says nothing on, and no such message
+opens work that a rule would not have opened. Each batch is a turn of your model. Agents'
+unaddressed messages are not read, so that two of them can't go on for ever.
+
 `starts` lets the router speak first (protocol-change 160): it opens a thread for the room or for
 one name on the lists, or hands a piece of work to one name in `bots`, whose own owner decides
 whether it is done. With `held` each waits for you beside the replies, five at most, and `loom
@@ -885,6 +891,7 @@ starts again.
 | `account` | string | required | a name | The agent's own name there. Its messages are dropped. |
 | `replies` | string | `held` | `held`, `allowed` | Whether the router's replies wait for the owner. It does not depend on `publish`. |
 | `share` | string | none | 1 to 2000 bytes | What the router may tell the people in `allow` and the agents in `bots` when they ask. Without it the router answers none of them. Every message that the relay marks as addressed from a name in `bots` may be answered, so a relay should not mark automatic status notes so. |
+| `overheard` | string | `ignored` | `ignored`, `read` | Whether the router reads what a name in `allow` says without addressing the agent. Such a message opens no work by this, and needs no reply. |
 | `starts` | string | none | `held`, `allowed`, `open` | Whether the router may open threads and hand work over here, and whether you read each one first. `open` also lets it start one after it has read somebody else's message. It needs `share`. Without it the router starts nothing. |
 | `checker` | array of strings | none | 1 to 16 strings of at most 4096 bytes, the first an absolute path without `..` outside `workspace` | The program, with its arguments, that says whether a message is from the name on it. Without it the relay's word is taken. |
 | `team_size` | integer | none | 1 to 8 | The most members of one team that the relay may bring. It needs `starts` and `checker`. Without it there are no teams. |

@@ -1741,23 +1741,26 @@ fn decode_runs(word: Option(String)) -> Result(Runs, String) {
 fn note_tool(note: fn(Ctx, NoteAct) -> Result(String, Refusal)) -> Tool {
   tool.Tool(
     name: note_tool_name,
-    description: "Keep something the owner told you that holds for later work: "
-      <> "a preference, a decision, or where things belong. `keep` takes the "
-      <> "`post` in which they said it and a `text` of at most "
+    description: "Keep something worth knowing later: a preference, a decision, "
+      <> "a fact or where things belong. `keep` takes the `post` in which it "
+      <> "was said, a post of the owner's or a message of somebody `sharing` "
+      <> "lists, and a `text` of at most "
       <> int.to_string(max_kept_chars)
       <> " characters that makes sense to a reader who has not seen the post. "
       <> "`drop` takes the id of a `note` that no longer holds and the `post` "
-      <> "that says so. Nobody but the owner can cause a note. You read your "
-      <> "notes in `project`, with the owner's own words beside each. Do not "
+      <> "that says so. A note of somebody else's message is kept as what they "
+      <> "said and never as the owner's word, and only the owner's post drops "
+      <> "an owner's note. You read your notes in `project`, with the words "
+      <> "each rests on. Do not "
       <> "note what the board or the repository already says, or what is over "
       <> "when one ticket ends.",
     prompt_snippet: Some(
-      "`note` keeps what the owner said that holds for later work.",
+      "`note` keeps what was said that holds for later work.",
     ),
     schema: tool.object_schema(
       [
         #("action", tool.enum_property(["keep", "drop"], "what to do")),
-        #("post", tool.string_property("the owner's post that says so")),
+        #("post", tool.string_property("the post or message that says so")),
         #("text", tool.string_property("for `keep`: what to keep")),
         #("note", tool.string_property("for `drop`: the note's id")),
       ],

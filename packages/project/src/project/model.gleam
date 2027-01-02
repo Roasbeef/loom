@@ -499,6 +499,15 @@ pub type Answers {
   /// The owner said what the project may tell the listed senders of this source,
   /// and this message is one of theirs, said to the agent.
   AnswersAllowed
+
+  /// A listed sender said it where the agent can hear and not to the agent, and
+  /// the owner asked for such messages to be read (protocol-change/175). The
+  /// router may keep a note of it or leave it. It answers nobody.
+  Overheard
+
+  /// As `Overheard`, at a source with words on what may be told. The router may
+  /// also chime in.
+  OverheardMayAnswer
 }
 
 /// What a source says about a message. The gate reads the first three to decide

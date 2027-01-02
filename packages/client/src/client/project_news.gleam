@@ -173,6 +173,19 @@ pub fn answering(start: project_starts.Started, body: String) -> String {
   <> body
 }
 
+/// A message that nobody said to the agent, headed by a line that says so.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert string.contains(project_news.overheard("hi"), "not said to you")
+/// ```
+pub fn overheard(body: String) -> String {
+  "This was not said to you, and nobody waits for an answer. Keep a `note` if "
+  <> "it will matter later. Otherwise leave it: saying nothing settles it.\n\n"
+  <> body
+}
+
 /// A message the router is given again, with a first line that says why. A model
 /// that wrote its answer as plain text can't tell that it was never sent, and
 /// writes the same again each time. One that asked what the message means has to

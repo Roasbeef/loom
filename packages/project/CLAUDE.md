@@ -36,6 +36,8 @@ it is pinned for release.
   table plus the generation limit (`max_generation`); `acceptance` says
   whether an inferred trigger may be accepted (`Auto`, a rule and a current
   verdict), recorded only (`Observe`) or refused.
+- `project/asking` also says what is only overheard (`overheard`: settled as ignored if
+  the router says nothing) and what a note of another's words may rest on (`heard_from`).
 - `project/asking` decides whom the router may answer besides the owner, how often and
   when, and by `company` and `may_begin` whether a run may begin something nobody asked for.
   It reads the thread and the offered batch and keeps no state.

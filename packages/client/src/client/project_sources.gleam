@@ -165,6 +165,9 @@ pub type Relay {
     /// What the router may tell the people and agents listed above when they ask,
     /// in the owner's words, or none when it answers nobody there.
     share: Option(String),
+    /// Whether the router reads what listed people say here without saying it
+    /// to the agent (protocol-change/175).
+    overheard: RelayOverheard,
     /// Whether the router may start threads there and hand work to its agents.
     starts: RelayStarts,
     /// The program that says whether a message is really from the name on it, and
@@ -174,6 +177,16 @@ pub type Relay {
     /// when it brings none (protocol-change/166).
     team_size: Int,
   )
+}
+
+/// What happens to a message of a listed person that was not said to the agent.
+pub type RelayOverheard {
+  /// It is recorded and waits on a rule, as any such message does.
+  LeavesOverheard
+
+  /// The router reads it. It may keep a note, say nothing or, with a `share`,
+  /// chime in. It opens no work by this.
+  ReadsOverheard
 }
 
 /// What happens to a thread or a hand-off the router starts at a relay.
@@ -416,6 +429,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
       "account",
       "replies",
       "share",
+      "overheard",
       "starts",
       "checker",
       "team_size",
@@ -427,6 +441,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
   use principal <- result.try(principal_of(fields, place))
   use replies <- result.try(replies_of(fields, place))
   use share <- result.try(share_of(fields, place))
+  use overheard <- result.try(overheard_of(fields, place))
   use starts <- result.try(starts_of(fields, share, place))
   use checker <- result.try(checker_of(fields, workspace, place))
   use team_size <- result.try(team_size_of(fields, starts, checker, place))
@@ -453,6 +468,7 @@ fn parse_relay(fields: Dict(String, tom.Toml)) -> Result(Relay, String) {
     account:,
     replies:,
     share:,
+    overheard:,
     starts:,
     checker:,
     team_size:,
@@ -538,6 +554,19 @@ fn replies_of(
     Error(Nil) | Ok(tom.String("held")) -> Ok(RepliesWait)
     Ok(tom.String("allowed")) -> Ok(RepliesGoToListed)
     Ok(_) -> Error(place <> ".replies must be \"held\" or \"allowed\"")
+  }
+}
+
+/// Whether the router reads what was only said in its hearing. It does not unless
+/// the owner says so, since each such message is a turn of their model.
+fn overheard_of(
+  fields: Dict(String, tom.Toml),
+  place: String,
+) -> Result(RelayOverheard, String) {
+  case dict.get(fields, "overheard") {
+    Error(Nil) | Ok(tom.String("ignored")) -> Ok(LeavesOverheard)
+    Ok(tom.String("read")) -> Ok(ReadsOverheard)
+    Ok(_) -> Error(place <> ".overheard must be \"ignored\" or \"read\"")
   }
 }
 

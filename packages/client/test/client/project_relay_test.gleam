@@ -71,6 +71,7 @@ fn room() -> Relay {
     account: "loom-bot",
     replies: RepliesWait,
     share: None,
+    overheard: project_sources.LeavesOverheard,
     starts: project_sources.StartsNothing,
     checker: None,
     team_size: 0,
@@ -92,6 +93,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        overheard: project_sources.LeavesOverheard,
         starts: project_sources.StartsNothing,
         checker: None,
         team_size: 0,
@@ -105,6 +107,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        overheard: project_sources.LeavesOverheard,
         starts: project_sources.StartsNothing,
         checker: None,
         team_size: 0,
@@ -576,4 +579,20 @@ fn relay_names() -> qcheck.Generator(String) {
 fn codepoint(letter: String) -> UtfCodepoint {
   let assert [point] = string.to_utf_codepoints(letter) as "one letter"
   point
+}
+
+// What was only said nearby is left unless the table says to read it, and a
+// word that is neither is refused.
+pub fn reading_what_was_overheard_is_the_owners_to_say_test() {
+  let table = fn(lines) {
+    parse(forum_table <> lines)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.overheard })
+    })
+  }
+  assert table("") == Ok([project_sources.LeavesOverheard])
+  assert table("overheard = \"ignored\"")
+    == Ok([project_sources.LeavesOverheard])
+  assert table("overheard = \"read\"") == Ok([project_sources.ReadsOverheard])
+  assert result.is_error(table("overheard = \"all\""))
 }

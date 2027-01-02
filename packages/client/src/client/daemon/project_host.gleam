@@ -3304,6 +3304,7 @@ fn keep_record(host: Host, written: Record) -> Host {
         ),
       )
     project_records.NoteKept(..)
+    | project_records.NoteHeard(..)
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
@@ -4319,8 +4320,8 @@ fn note_now(
   }
 
   let outcome = {
-    use _stored <- result.try(
-      direct.cited(host.engine, post)
+    use whose <- result.try(
+      note_rests_on(host, post)
       |> result.map_error(fn(refusal) {
         tools.NotPermitted(refusal_text(refusal))
       }),
@@ -4328,10 +4329,9 @@ fn note_now(
 
     // The line number never comes twice, so it makes the note's id.
     use #(id, written) <- result.try(case act {
-      tools.KeepNote(text:, ..) -> kept_note(host, post, text)
+      tools.KeepNote(text:, ..) -> kept_note(host, post, text, whose)
       tools.DropNote(note:, ..) ->
-        known_note(host, note)
-        |> result.map_error(tools.NotFound)
+        droppable(host, note, whose)
         |> result.map(fn(_) {
           #(note, project_records.NoteDropped(id: note, by: "router"))
         })
@@ -4348,6 +4348,66 @@ fn note_now(
     Error(refusal) -> #(host, Error(refusal))
   }
 }
+
+/// Whose words a note would rest on: a post of the owner's, or else a message
+/// of a listed sender that a relay brought and the router has been shown. A
+/// comment on GitHub is no ground for either.
+fn note_rests_on(
+  host: Host,
+  post: model.TriggerId,
+) -> Result(project_notebook.From, Refusal) {
+  // The owner's post is tried first, and its refusal is the one reported when
+  // nothing else fits.
+  case direct.cited(host.engine, post) {
+    Ok(_) -> Ok(project_notebook.FromOwner)
+    Error(refusal) -> {
+      let relayed = fn(stored: state.TriggerRecord) {
+        list.any(host.config.policy.sources.relays, fn(relay) {
+          relay.name == stored.trigger.source.value
+        })
+      }
+
+      // A message the router was shown, and only if a relay brought it.
+      case asking.heard_from(host.engine, post) {
+        Ok(stored) ->
+          // A GitHub comment has the same senders and is ground for nothing.
+          case relayed(stored) {
+            True ->
+              Ok(project_notebook.FromOther(sender: stored.trigger.actor.value))
+            False -> Error(refusal)
+          }
+        Error(_) -> Error(refusal)
+      }
+    }
+  }
+}
+
+/// Whether a note may be dropped on the strength of this message. Only the owner's
+/// own word takes the owner's note away, or a teammate could talk the router out
+/// of what the owner told it.
+fn droppable(
+  host: Host,
+  id: String,
+  whose: project_notebook.From,
+) -> Result(Nil, tools.Refusal) {
+  use note <- result.try(
+    list.find(host.notebook.notes, fn(note) { note.id == id })
+    |> result.replace_error(tools.NotFound(no_such_note)),
+  )
+
+  // Only one pairing is refused: another's word against the owner's note.
+  case whose, note.from {
+    project_notebook.FromOwner, _
+    | project_notebook.FromOther(_), project_notebook.FromOther(_)
+    -> Ok(Nil)
+    project_notebook.FromOther(_), project_notebook.FromOwner ->
+      Error(tools.NotPermitted(
+        "that note rests on the owner's word, and only a post of theirs drops it",
+      ))
+  }
+}
+
+const no_such_note = "the project has no such note"
 
 /// Sets or drops a reminder for the router. No post is needed, unlike a note: the
 /// router reminding itself changes nothing anyone else reads. It is refused while
@@ -5147,32 +5207,50 @@ fn routine_brief(routine: Routine) -> JsonValue {
   ])
 }
 
-/// The record of a new note, with the owner's words beside the router's.
+/// The record of a new note, with the words it rests on beside the router's.
 fn kept_note(
   host: Host,
   post: model.TriggerId,
   text: String,
+  whose: project_notebook.From,
 ) -> Result(#(String, Record), tools.Refusal) {
-  use Nil <- result.map(
-    project_notebook.keepable(host.notebook)
-    |> result.map_error(tools.NotPermitted),
-  )
+  // A note of what others said takes the place of the oldest of its kind when
+  // they are full, so only the owner's can be refused.
+  use Nil <- result.map(case whose {
+    project_notebook.FromOwner ->
+      project_notebook.keepable(host.notebook)
+      |> result.map_error(tools.NotPermitted)
+    project_notebook.FromOther(_) -> Ok(Nil)
+  })
 
   // A post whose text the ledger no longer holds leaves the words empty.
-  let said =
+  let words =
     dict.get(host.texts, post.value)
     |> result.map(fn(found) { found.body })
     |> result.unwrap("")
-    |> string.slice(0, project_notebook.max_said)
   let id = "m-" <> int.to_string(host.last_seq + 1)
   let at_ms = host.ports.now_ms()
-  #(id, project_records.NoteKept(id:, text:, post: post.value, said:, at_ms:))
+
+  // The two kinds are two records, and cut the words to their own bounds.
+  let record = case whose {
+    project_notebook.FromOwner -> {
+      let said = string.slice(words, 0, project_notebook.max_said)
+      project_records.NoteKept(id:, text:, post: post.value, said:, at_ms:)
+    }
+    project_notebook.FromOther(sender:) -> {
+      let said = string.slice(words, 0, project_notebook.max_heard_said)
+      let post = post.value
+      project_records.NoteHeard(id:, text:, post:, from: sender, said:, at_ms:)
+    }
+  }
+
+  #(id, record)
 }
 
 fn known_note(host: Host, id: String) -> Result(Nil, String) {
   case list.any(host.notebook.notes, fn(note) { note.id == id }) {
     True -> Ok(Nil)
-    False -> Error("the project has no such note")
+    False -> Error(no_such_note)
   }
 }
 
@@ -5398,12 +5476,22 @@ fn reminder_json(reminder: project_notebook.Reminder, now: Int) -> JsonValue {
 
 /// A note as the board and the router's own reading carry it.
 fn note_json(note: project_notebook.Note) -> JsonValue {
+  // The owner's words and another's never go under the same name, or a reader
+  // could take one for the other.
+  let rests_on = case note.from {
+    project_notebook.FromOwner -> [#("owner_said", json.String(note.said))]
+    project_notebook.FromOther(sender:) -> [
+      #("from", json.String(sender)),
+      #("they_said", json.String(note.said)),
+    ]
+  }
+
   json.Object([
     #("id", json.String(note.id)),
     #("text", json.String(note.text)),
     #("post", json.String(note.post)),
-    #("owner_said", json.String(note.said)),
     #("at_ms", json.Int(note.at_ms)),
+    ..rests_on
   ])
 }
 
@@ -8664,7 +8752,11 @@ fn candidates_under(
     // Jev sorts work and has no result for a question, so a message the router
     // may answer goes to the router. Jev would open a ticket for it or turn it
     // down.
-    use <- bool.guard(when: asking.invited(stored.trigger), return: Error(Nil))
+    // So does one that is only to be read, since Jev can't keep a note.
+    use <- bool.guard(
+      when: asking.invited(stored.trigger) || asking.overheard(stored),
+      return: Error(Nil),
+    )
     use held <- result.try(dict.get(host.texts, trigger))
     use strength <- result.try(admitted_strength(stored))
 
@@ -9053,6 +9145,21 @@ fn with_answered(host: Host, trigger: String, text: Trigger) -> Trigger {
   }
 }
 
+/// A message's text, headed by a line that says so when nobody said it to the
+/// agent, so that the router doesn't take it for a request.
+fn with_overheard(host: Host, trigger: String, text: Trigger) -> Trigger {
+  let overheard =
+    state.record(host.engine, model.TriggerId(trigger))
+    |> result.map(asking.overheard)
+    |> result.unwrap(False)
+
+  // The heading goes on at delivery, so the stored words stay the sender's.
+  case overheard {
+    True -> Trigger(..text, body: project_news.overheard(text.body))
+    False -> text
+  }
+}
+
 /// Delivers a batch of candidate triggers to the router. The row settles only
 /// when every trigger was admitted, and that moment starts the router-turn
 /// clock. After ten failed attempts the turn is ended, which returns the
@@ -9079,7 +9186,9 @@ fn offer_to_router(
         Error(Nil) -> Admitted
         Ok(text) -> {
           let text =
-            with_answered(host, trigger, text) |> with_offers(host, trigger, _)
+            with_answered(host, trigger, text)
+            |> with_offers(host, trigger, _)
+            |> with_overheard(host, trigger, _)
 
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second

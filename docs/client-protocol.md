@@ -2364,7 +2364,9 @@ things that need a person.
 
 `projects.drop_note` drops one of the router's notes. Page zero of the board lists them, oldest first,
 as `notes`: an array of `{id, text, post, owner_said, at_ms}`, where `text` is the router's wording and
-`owner_said` is what the owner wrote in the post it rests on. Both commands are the owner's alone, no
+`owner_said` is what the owner wrote in the post it rests on. A note of what somebody else said
+(protocol-change/175) has `from`, their name at the source, and `they_said` in place of
+`owner_said`. Both commands are the owner's alone, no
 tool a model holds reaches them, and an id that no longer waits is `bad_request`. A daemon from before
 them sends neither array.
 

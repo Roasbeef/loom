@@ -15,7 +15,7 @@
 import core/json.{type JsonValue}
 import gleam/int
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import session_view/text_hygiene
 
@@ -42,8 +42,11 @@ pub type Note {
     id: String,
     /// The router's words.
     text: String,
-    /// What the owner wrote, which it rests on.
+    /// What was written that it rests on.
     said: String,
+    /// Who wrote that, when it was not the owner. A daemon from before such
+    /// notes sends only the owner's.
+    from: Option(String),
   )
 }
 
@@ -81,10 +84,22 @@ pub fn notes(board: JsonValue) -> List(Note) {
   use row <- list.filter_map(rows(board, "notes"))
   use id <- result.try(text(row, "id"))
   use kept <- result.map(text(row, "text"))
+  let from =
+    text(row, "from")
+    |> option.from_result
+    |> option.map(text_hygiene.single_line)
+
+  // The two kinds of words come under two keys.
+  let said = case from {
+    None -> text(row, "owner_said")
+    Some(_) -> text(row, "they_said")
+  }
+
   Note(
     id:,
     text: text_hygiene.multiline(kept),
-    said: text_hygiene.multiline(result.unwrap(text(row, "owner_said"), "")),
+    said: text_hygiene.multiline(result.unwrap(said, "")),
+    from:,
   )
 }
 

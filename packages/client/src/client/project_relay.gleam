@@ -299,10 +299,19 @@ fn answers_to(
   sender: model.Sender,
   addressing: Addressing,
 ) -> model.Answers {
+  let reads = relay.overheard == project_sources.ReadsOverheard
+
+  // The mark is the most the router may do for this sender with this message.
   case relay.share, addressing, sender {
     Some(_), model.Addressed, model.Person
     | Some(_), model.Addressed, model.ListedBot
     -> model.AnswersAllowed
+
+    // What a person only said in the agent's hearing is read when the table asks,
+    // and answered when the table also says what may be told. An agent's is not:
+    // two agents reading each other would go on for ever.
+    Some(_), model.Unaddressed, model.Person if reads -> model.OverheardMayAnswer
+    None, model.Unaddressed, model.Person if reads -> model.Overheard
     Some(_), model.Addressed, model.Unlisted
     | Some(_), model.Addressed, model.Owner
     | Some(_), model.Addressed, model.CiFailure

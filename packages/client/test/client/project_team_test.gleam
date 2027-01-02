@@ -35,6 +35,7 @@ fn relay() -> Relay {
     account: "ada-bot",
     replies: project_sources.RepliesWait,
     share: None,
+    overheard: project_sources.LeavesOverheard,
     starts: project_sources.StartsWait,
     checker: Some(["/bin/check"]),
     team_size: 2,
