@@ -120,7 +120,7 @@ Ranked by LOC-reduction-per-risk:
 ### Tier 2 — strong pattern match, denser invariants
 
 4. **`codemode/launch` node-report holder → `weft/state_machine`**
-   (`launch.gleam:373-471` plus the types, ~118 lines). A raw
+   (`packages/codemode/src/codemode/launch.gleam:373-471` plus the types, ~118 lines). A raw
    `spawn_unlinked` + `receive_forever` loop over
    `Pending | Running | Done` with a hand-kept `waiting: List(Subject)`
    of askers to flush on settlement and a final bounded receive so the

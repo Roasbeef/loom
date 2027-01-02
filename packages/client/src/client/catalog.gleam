@@ -59,7 +59,8 @@
 ////
 //// ```toml
 //// [models.<name>]
-//// dialect = "anthropic" | "openai" | "gemini" | "openai-responses" | "codex-subscription"
+//// dialect = "anthropic" | "openai" | "gemini" | "openai-responses" | "codex-subscription" | "claude-agent"
+//// command = ["node", "/opt/claude-agent-acp/dist/index.js"] # required only for claude-agent
 //// auth = "api-key" | "codex"        # required for Responses or subscription
 //// profile = "default"               # required only for codex-subscription
 //// base_url = "https://..."           # optional; dialect default used
@@ -225,6 +226,11 @@ pub type Dialect {
   /// beginning with a letter or digit, never a token.
   CodexSubscription(profile: String)
 
+  /// A signed-in Claude agent this daemon starts and drives over the Agent
+  /// Client Protocol. `command` is the program and its arguments, never a
+  /// shell string; the entry's `api_key_env` names the login token.
+  ClaudeAgent(command: List(String))
+
   /// The Gemini `generateContent` API (Google AI Studio keys against the
   /// Gemini Developer API).
   Gemini
@@ -248,7 +254,8 @@ pub type OutputCap {
 /// trailing slash (Anthropic: the host root; OpenAI-compatible: the API
 /// root ending in `/v1`); for subscription entries, `base_url` and
 /// `api_key_env` are empty internal placeholders and their config keys are
-/// forbidden. Otherwise `api_key_env` is an environment variable *name*,
+/// forbidden. An agent entry's `base_url` is empty too, since a program has no
+/// address. Otherwise `api_key_env` is an environment variable *name*,
 /// never a key value; `context_window` and `max_output_tokens`
 /// are positive token counts.
 pub type CatalogModel {
@@ -898,11 +905,14 @@ fn parse_model(name: String, value: tom.Toml) -> Result(CatalogModel, String) {
     [
       "dialect", "base_url", "api_key_env", "model_id", "context_window",
       "max_output_tokens", "thinking", "pricing", "vision", "max_images", "auth",
-      "profile", "cyber_access", "service_tier",
+      "profile", "cyber_access", "service_tier", "command",
     ],
     place,
   ))
   use dialect_text <- result.try(required_string(fields, place, "dialect"))
+
+  // Decide how dialect_text affects parse_model before continuing catalogue parsing.
+  use Nil <- result.try(reject_stray_command(fields, place, dialect_text))
 
   // Decide how dialect_text affects parse_model before continuing catalogue parsing.
   use dialect <- result.try(case dialect_text {
@@ -914,10 +924,13 @@ fn parse_model(name: String, value: tom.Toml) -> Result(CatalogModel, String) {
     "codex-subscription" ->
       parse_subscription_profile(fields, place)
       |> result.map(fn(profile) { CodexSubscription(profile:) })
+    "claude-agent" ->
+      mcp_command(fields, place)
+      |> result.map(fn(command) { ClaudeAgent(command:) })
     other ->
       Error(
         place
-        <> ".dialect must be \"anthropic\", \"openai\", \"gemini\", \"openai-responses\" or \"codex-subscription\", got \""
+        <> ".dialect must be \"anthropic\", \"openai\", \"gemini\", \"openai-responses\", \"codex-subscription\" or \"claude-agent\", got \""
         <> other
         <> "\"",
       )
@@ -933,7 +946,7 @@ fn parse_model(name: String, value: tom.Toml) -> Result(CatalogModel, String) {
   use base_url <- result.try(case dialect {
     // Configure authentication environment variable.
     // Configure base endpoint address.
-    CodexSubscription(profile: _) -> Ok("")
+    CodexSubscription(profile: _) | ClaudeAgent(command: _) -> Ok("")
     Anthropic | OpenAiCompatible | OpenAiResponses | Gemini ->
       case optional_string(fields, place, "base_url") {
         Ok(Ok(url)) -> Ok(strip_trailing_slash(url))
@@ -945,8 +958,11 @@ fn parse_model(name: String, value: tom.Toml) -> Result(CatalogModel, String) {
   // Decide how dialect affects parse_model before continuing catalogue parsing.
   use api_key_env <- result.try(case dialect {
     CodexSubscription(profile: _) -> Ok("")
-    Anthropic | OpenAiCompatible | OpenAiResponses | Gemini ->
-      required_string(fields, place, "api_key_env")
+    Anthropic
+    | OpenAiCompatible
+    | OpenAiResponses
+    | ClaudeAgent(command: _)
+    | Gemini -> required_string(fields, place, "api_key_env")
   })
 
   // Parse model identity, token context bounds, and thinking options.
@@ -1025,7 +1041,7 @@ fn parse_cyber_access(
         // Validate dialect supports cyber_access.
         // Validate dialect supports service_tier.
         OpenAiResponses | CodexSubscription(profile: _) -> Ok(Nil)
-        Anthropic | OpenAiCompatible | Gemini ->
+        Anthropic | OpenAiCompatible | ClaudeAgent(command: _) | Gemini ->
           Error(
             place <> ".cyber_access is only supported for Responses dialects",
           )
@@ -1069,7 +1085,7 @@ fn parse_service_tier(
       // Decide how dialect affects parse_service_tier before continuing catalogue parsing.
       use Nil <- result.try(case dialect {
         OpenAiResponses | CodexSubscription(profile: _) -> Ok(Nil)
-        Anthropic | OpenAiCompatible | Gemini ->
+        Anthropic | OpenAiCompatible | ClaudeAgent(command: _) | Gemini ->
           Error(
             place <> ".service_tier is only supported for Responses dialects",
           )
@@ -1260,6 +1276,22 @@ fn validate_auth(
         _ -> Error(place <> ".auth must be \"api-key\" for openai-responses")
       }
     }
+    ClaudeAgent(command: _) -> {
+      use Nil <- result.try(reject_api_key_profile(fields, place))
+
+      // The agent program knows its own server, so an address would be a
+      // setting that does nothing.
+      use Nil <- result.try(case dict.has_key(fields, "base_url") {
+        True -> Error(place <> ".base_url is not supported for claude-agent")
+        False -> Ok(Nil)
+      })
+
+      // The login token is the only way in, so there is nothing to choose.
+      case dict.has_key(fields, "auth") {
+        True -> Error(place <> ".auth is not supported for claude-agent")
+        False -> Ok(Nil)
+      }
+    }
     Anthropic | OpenAiCompatible | Gemini -> {
       use Nil <- result.try(reject_api_key_profile(fields, place))
 
@@ -1315,6 +1347,18 @@ fn reject_api_key_profile(
   case dict.has_key(fields, "profile") {
     True -> Error(place <> ".profile is not supported for API-key providers")
     False -> Ok(Nil)
+  }
+}
+
+/// Refuses a program on an entry that would never start it.
+fn reject_stray_command(
+  fields: Dict(String, tom.Toml),
+  place: String,
+  dialect: String,
+) -> Result(Nil, String) {
+  case dialect, dict.has_key(fields, "command") {
+    "claude-agent", _ | _, False -> Ok(Nil)
+    _, True -> Error(place <> ".command is only supported for claude-agent")
   }
 }
 
@@ -1374,7 +1418,7 @@ pub fn default_base_url(dialect: Dialect) -> String {
     Anthropic -> "https://api.anthropic.com"
     OpenAiCompatible -> "https://api.openai.com/v1"
     OpenAiResponses -> "https://api.openai.com/v1"
-    CodexSubscription(profile: _) -> ""
+    CodexSubscription(profile: _) | ClaudeAgent(command: _) -> ""
     Gemini -> "https://generativelanguage.googleapis.com/v1beta"
   }
 }
@@ -3937,6 +3981,7 @@ pub fn dialect_to_string(dialect: Dialect) -> String {
     OpenAiCompatible -> "openai"
     OpenAiResponses -> "openai-responses"
     CodexSubscription(profile: _) -> "codex-subscription"
+    ClaudeAgent(command: _) -> "claude-agent"
     Gemini -> "gemini"
   }
 }
@@ -3963,6 +4008,10 @@ pub fn dialect_to_string(dialect: Dialect) -> String {
 /// - `CodexSubscription` builds its body in `Subscription` mode, whose option
 ///   list is empty (`responses_request.gleam:122,162`), so nothing is sent.
 ///
+/// - `ClaudeAgent` sends no request body of its own. The agent is started with
+///   the limit in its environment (`client/claude_agent/launch.environment`)
+///   and puts it in every request.
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -3977,6 +4026,7 @@ pub fn output_cap(dialect: Dialect) -> OutputCap {
     OpenAiCompatible -> CapSent
     OpenAiResponses -> CapSent
     Gemini -> CapSent
+    ClaudeAgent(command: _) -> CapSent
     CodexSubscription(profile: _) -> CapNotSent
   }
 }
@@ -4131,6 +4181,12 @@ fn provider_config(entry: CatalogModel) -> provider_gateway.ProviderConfig {
       )
     CodexSubscription(profile:) ->
       provider_gateway.CodexSubscriptionProvider(name: entry.name, profile:)
+    ClaudeAgent(command:) ->
+      provider_gateway.ClaudeAgentProvider(
+        name: entry.name,
+        command:,
+        token_secret: entry.api_key_env,
+      )
     Gemini ->
       provider_gateway.GeminiProvider(
         name: entry.name,

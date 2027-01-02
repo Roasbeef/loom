@@ -24,6 +24,7 @@ tools = { path = "../tools" }
 evalstat = { path = "../evalstat" }
 codemode = { path = "../codemode" }
 mcp = { path = "../mcp" }
+gleam_acp = { git = "https://github.com/Roasbeef/gleam-acp.git", ref = "515ad7f42f7128e0cb35e29855b1b165227a3caf" }
 gleam_mcp = { git = "https://github.com/Roasbeef/gleam-mcp.git", ref = "d16a4760d5c615e2d6dc4a84a91353e0bf02c07a" }
 lsp = { path = "../lsp" }
 telemetry = { path = "../telemetry" }

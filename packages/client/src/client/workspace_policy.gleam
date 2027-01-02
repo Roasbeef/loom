@@ -1825,6 +1825,11 @@ fn lazy_masks(state_root: String, home: Option(String)) -> List(String) {
       // reads a blob through `blob_service.open` and gives its session a copy;
       // a jailed tool that read the directory would hold every session's.
       state_root <> "/placed-blobs",
+
+      // The private homes of running Claude agents (`client/claude_agent`),
+      // made when the daemon starts. An agent keeps the pictures it is sent
+      // there, which belong to one session only.
+      state_root <> "/claude-agents",
     ],
     node_home_masks(home),
   ])

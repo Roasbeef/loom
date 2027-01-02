@@ -264,6 +264,33 @@ pub fn a_subscription_entry_has_a_profile_and_no_network_fields_test() {
   assert !insight_recipient.same(found, other)
 }
 
+pub fn a_claude_agent_is_its_program_and_its_login_test() {
+  let agent = fn(command, login) {
+    insight_recipient.of_entry(entry(
+      "opus",
+      catalog.ClaudeAgent(command:),
+      "",
+      login,
+    ))
+  }
+  let assert Ok(found) = agent(["node", "/opt/agent.js"], "LOGIN")
+  assert insight_recipient.words(found, "the-model")
+    == "the Claude agent program [\"node\",\"/opt/agent.js\"] on this machine, model \"the-model\", signed in with the login named \"LOGIN\""
+  assert insight_recipient.of_json(insight_recipient.to_json(found))
+    == Ok(found)
+
+  // An argument can send the text to another server, and another login is
+  // another account, so either one asks the owner again.
+  let assert Ok(elsewhere) =
+    agent(["env", "ANTHROPIC_BASE_URL=http://h", "node"], "LOGIN")
+  let assert Ok(other) = agent(["node", "/opt/agent.js"], "WORK_LOGIN")
+  assert !insight_recipient.same(found, elsewhere)
+  assert !insight_recipient.same(found, other)
+
+  // A program that can't be shown plainly can't be agreed to.
+  let assert Error(_) = agent(["node", "/opt/\u{202E}agent.js"], "LOGIN")
+}
+
 pub fn the_key_name_is_part_of_the_recipient_but_never_the_value_test() {
   let personal =
     entry("a", catalog.OpenAiCompatible, "https://h.invalid/v1", "PERSONAL_KEY")

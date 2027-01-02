@@ -205,6 +205,11 @@ pub type ProviderConfig {
   /// The profile is a name, never a credential, path, or endpoint URL.
   CodexSubscriptionProvider(name: String, profile: String)
 
+  /// A signed-in Claude agent on this machine, driven by the trusted agent
+  /// bridge. `command` is the program and its arguments, never a shell string.
+  /// `token_secret` names the login token, which only that program receives.
+  ClaudeAgentProvider(name: String, command: List(String), token_secret: String)
+
   /// A Gemini `generateContent` endpoint (the Gemini Developer API, or
   /// any host speaking that dialect).
   GeminiProvider(name: String, base_url: String, api_key_secret: String)
@@ -221,6 +226,38 @@ pub type CodexTransport {
     prepare_streaming: fn(
       String,
       http.HttpRequest,
+      process.Subject(http.HttpEvent),
+    ) -> Result(http.PreparedRequest, String),
+  )
+}
+
+/// The program an agent request runs on, with the login it needs.
+///
+/// It exists only between the secret's lookup and the child's environment, so
+/// it must never be logged, inspected into a message or kept in a conversation.
+pub type AgentLaunch {
+  AgentLaunch(
+    /// The program and its arguments, in order and never empty.
+    command: List(String),
+    /// The login token's value.
+    token: String,
+  )
+}
+
+/// A parked request bridge which owns the Claude agent processes.
+///
+/// It takes the typed request and not an encoded one, because no HTTP request
+/// is ever sent: the bridge hands the conversation to an agent process and
+/// answers with the events of a Messages API stream, which the Anthropic
+/// adapter already folds. Its prepared owner must satisfy `http.Transport`'s
+/// drain contract, though the agent itself may outlive the request.
+pub type AgentTransport {
+  AgentTransport(
+    /// Parks one request for a program, model and conversation.
+    prepare_streaming: fn(
+      AgentLaunch,
+      ResolvedModel,
+      ProviderRequest,
       process.Subject(http.HttpEvent),
     ) -> Result(http.PreparedRequest, String),
   )
@@ -253,6 +290,7 @@ pub opaque type Gateway {
     cache_prefix: Option(Int),
     transport: Transport,
     codex_transport: Option(CodexTransport),
+    agent_transport: Option(AgentTransport),
     secrets: SecretStore,
     clock: Clock,
     attempt_timeout_ms: Int,
@@ -573,6 +611,7 @@ pub fn new(
     cache_prefix: None,
     transport:,
     codex_transport: None,
+    agent_transport: None,
     secrets:,
     clock:,
     attempt_timeout_ms: default_attempt_timeout_ms,
@@ -595,6 +634,23 @@ pub fn with_codex_transport(
   transport: CodexTransport,
 ) -> Gateway {
   Gateway(..gateway, codex_transport: Some(transport))
+}
+
+/// Installs the bridge that runs `ClaudeAgentProvider` targets.
+///
+/// Without one, a request to such a target ends in a typed failure and the
+/// fallback chain goes on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // gateway.with_agent_transport(gw, bridge)
+/// ```
+pub fn with_agent_transport(
+  gateway: Gateway,
+  transport: AgentTransport,
+) -> Gateway {
+  Gateway(..gateway, agent_transport: Some(transport))
 }
 
 /// Attaches a pinned exact-target map and native provenance capabilities.
@@ -2272,6 +2328,8 @@ fn dispatch_admitted(
       )
     CodexSubscriptionProvider(name: _, profile:) ->
       subscription_attempt(walk, profile, target, request)
+    ClaudeAgentProvider(name:, command:, token_secret:) ->
+      agent_attempt(walk, name, command, token_secret, target, request)
   }
 }
 
@@ -2409,6 +2467,60 @@ fn subscription_attempt(
   }
 }
 
+/// Runs an attempt on a Claude agent the installed bridge owns.
+///
+/// The request the tracked runner carries is a placeholder with nothing in it.
+/// The closure holds the typed request, so a conversation is never encoded
+/// into a body that no server would read.
+fn agent_attempt(
+  walk: Walk,
+  name: String,
+  command: List(String),
+  token_secret: String,
+  target: ResolvedModel,
+  request: ProviderRequest,
+) -> AttemptOutcome {
+  use token <- or_failure(
+    secret.lookup(walk.gateway.secrets, token_secret),
+    fn() {
+      AttemptTerminal(Failed(
+        NoSecret(provider: name, secret_name: token_secret),
+        accounting.empty(),
+      ))
+    },
+  )
+
+  // The child's own diagnostics may repeat its environment, so a failure is
+  // scrubbed exactly as a keyed attempt's is.
+  case walk.gateway.agent_transport {
+    None ->
+      AttemptTerminal(Failed(
+        stream.StreamError(
+          api_error_type: "claude_agent_unavailable",
+          message: "No Claude agent bridge is installed",
+          retry_after_ms: None,
+        ),
+        accounting.empty(),
+      ))
+    Some(AgentTransport(prepare_streaming:)) ->
+      tracked(
+        walk,
+        http.Transport(prepare_streaming: fn(_placeholder, events) {
+          prepare_streaming(
+            AgentLaunch(command:, token:),
+            target,
+            request,
+            events,
+          )
+        }),
+        http.HttpRequest(method: "POST", url: "/agent", headers: [], body: ""),
+        anthropic.agent_response_machine(target, now: walk.now),
+        usage_evidence.Other,
+      )
+      |> scrub_attempt(token)
+  }
+}
+
 // This is the only composition site, after the real adapter identity exists.
 // `attempt` retains its base request and passes that same value to every walk.
 /// Composes matching prose prompt profile onto request system and tools.
@@ -2470,6 +2582,7 @@ fn adapter_api(config: ProviderConfig) -> String {
     OpenAiResponsesProvider(..) -> responses.api_name
     GeminiProvider(..) -> gemini.api_name
     CodexSubscriptionProvider(..) -> responses.subscription_api_name
+    ClaudeAgentProvider(..) -> anthropic.agent_api_name
   }
 }
 

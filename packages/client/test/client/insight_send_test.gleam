@@ -9,8 +9,8 @@
 //// `insight_matrix_test`, through the real adapters.
 
 import client/catalog.{
-  type Dialect, Anthropic, CapNotSent, CapSent, CodexSubscription, Gemini,
-  OpenAiCompatible, OpenAiResponses,
+  type Dialect, Anthropic, CapNotSent, CapSent, ClaudeAgent, CodexSubscription,
+  Gemini, OpenAiCompatible, OpenAiResponses,
 }
 import client/insight_route
 import client/insight_send
@@ -29,10 +29,12 @@ fn dialects() -> List(Dialect) {
     OpenAiResponses,
     Gemini,
     CodexSubscription(profile: "default"),
+    ClaudeAgent(command: ["agent"]),
   ]
   list.each(all, fn(dialect) {
     case dialect {
       Anthropic
+      | ClaudeAgent(command: _)
       | OpenAiCompatible
       | OpenAiResponses
       | Gemini
@@ -47,6 +49,9 @@ const limits = spend.Limits(450_000, 150_000)
 // The entry text for one dialect with a chosen maximum output.
 fn catalogue_text(dialect: Dialect, maximum: String) -> String {
   let body = case dialect {
+    ClaudeAgent(command: _) ->
+      "dialect = \"claude-agent\"\ncommand = [\"agent\"]\n"
+      <> "api_key_env = \"KEY\"\n"
     Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
       <> "api_key_env = \"KEY\"\n"

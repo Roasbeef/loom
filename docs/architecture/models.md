@@ -58,7 +58,7 @@ summarize = ["anthropic-opus"]
 The entry fields:
 
 - `dialect` is `"anthropic"`, `"openai"`, `"gemini"`, or
-  `"openai-responses"` or `"codex-subscription"`, and selects the wire adapter. `openai` remains Chat
+  `"openai-responses"`, `"codex-subscription"` or `"claude-agent"`, and selects the wire adapter. `openai` remains Chat
   Completions; it does not select Responses.
 - `base_url` is optional. Omitting it takes the dialect's conventional root
   (`https://api.anthropic.com`, `https://api.openai.com/v1`,
@@ -131,6 +131,14 @@ to a ChatGPT worker entry and route `summarize` to another ChatGPT entry.
 The selected `summarize` route serves block summaries and activity
 descriptions. Current compaction builds local note
 checkpoints without a summarizer request.
+
+### The Claude agent dialect
+
+`claude-agent` sends no HTTP request of its own. It runs a signed-in Claude agent
+program and asks it for one reply at a time, while Loom keeps the loop and runs
+every tool. It requires `command` and `api_key_env`, and rejects `auth` and
+`base_url`. [The provider's page](claude-agent.md) has the setup and the limits,
+and [ADR-024](../adr/024-a-claude-agent-stands-as-a-model.md) the decision.
 
 ### Keys and the secret store
 

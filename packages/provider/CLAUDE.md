@@ -213,6 +213,11 @@ not split the batch. These are transient wire projections.
   parked owner before route resolution, secret lookup, or network work starts.
   That owner is the request guard, a `weft/state_machine` over `Phase` and
   `Guard`; see **Traffic** for its states and its three state timeouts.
+- `gateway.ClaudeAgentProvider` carries the program's argv and the name of its
+  login's secret. `with_agent_transport` injects the `AgentTransport` that runs
+  the program; a gateway without one refuses such a request in-band. The
+  transport answers with the events an HTTP request would, and
+  `adapter/anthropic.agent_response_machine` folds them.
 - `gateway.CodexSubscriptionProvider(name, profile)` carries only a profile
   name. `gateway.CodexTransport.prepare_streaming` is an optional, separately
   injected bridge from that profile and an uncredentialed relative
@@ -409,9 +414,10 @@ not split the batch. These are transient wire projections.
     `thinkingConfig` whose knob follows the model generation
     (`thinkingLevel` for Gemini 3, `thinkingBudget` for 2.5). The key
     travels in `x-goog-api-key`.
-  - `api_name` constants pin the five dialect identities: `"anthropic-messages"`,
+  - `api_name` constants pin the dialect identities: `"anthropic-messages"`,
     `"openai-completions"`, `"gemini-generate-content"`,
-    `"openai-responses"`, `"codex-subscription"`.
+    `"openai-responses"`, `"codex-subscription"`, and `"claude-agent"`, which is
+    the Anthropic stream read from a Claude agent program.
 
 ## Invariants
 

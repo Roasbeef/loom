@@ -154,10 +154,11 @@ selected adapter's authentication boundary. See
 
 | Key | Type | Required, default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `dialect` | string | required | `anthropic`, `openai`, `gemini`, `openai-responses`, `codex-subscription` | The wire adapter. `openai` is any OpenAI-compatible chat-completions endpoint. `codex-subscription` uses native Sign in with ChatGPT and the public Responses API. |
+| `dialect` | string | required | `anthropic`, `openai`, `gemini`, `openai-responses`, `codex-subscription`, `claude-agent` | The wire adapter. `openai` is any OpenAI-compatible chat-completions endpoint. `codex-subscription` uses native Sign in with ChatGPT and the public Responses API. `claude-agent` runs a signed-in [Claude agent program](architecture/claude-agent.md) on the daemon's machine. |
+| `command` | array of strings | required for `claude-agent`, refused otherwise | non-empty | The agent program and its arguments, as an argv and never a shell string. It runs outside the jail, as the daemon's user. |
 | `auth` | string | required for Responses and subscription, refused otherwise | `api-key` for `openai-responses`; `codex` for `codex-subscription` | The authentication mode. Platform API billing and ChatGPT plan usage are separate arrangements. |
-| `base_url` | string | the dialect's default; forbidden for `codex-subscription` | a URL | The endpoint root. A trailing slash is dropped. Defaults: `https://api.anthropic.com` for `anthropic`, `https://api.openai.com/v1` for `openai` and `openai-responses`, `https://generativelanguage.googleapis.com/v1beta` for `gemini`. |
-| `api_key_env` | string | required for API-key dialects; forbidden for `codex-subscription` | an environment variable name | The variable holding the API key, read at dispatch. A missing key does not stop the daemon; the request fails in-band. |
+| `base_url` | string | the dialect's default; forbidden for `codex-subscription` and `claude-agent` | a URL | The endpoint root. A trailing slash is dropped. Defaults: `https://api.anthropic.com` for `anthropic`, `https://api.openai.com/v1` for `openai` and `openai-responses`, `https://generativelanguage.googleapis.com/v1beta` for `gemini`. |
+| `api_key_env` | string | required for API-key dialects; forbidden for `codex-subscription` | an environment variable name | The variable holding the API key, read at dispatch. For `claude-agent` it holds a plan's login token or an API key. A missing key does not stop the daemon; the request fails in-band. |
 | `model_id` | string | required | non-empty | The identifier the provider expects in the request body, verbatim. |
 | `context_window` | integer | required | positive | Tokens of context the model accepts. Drives overflow detection, so use the provider's figure. |
 | `max_output_tokens` | integer | required | positive | The default per-turn output ceiling. |

@@ -7,6 +7,19 @@ on November 29 against `8434e7522`. The session hot-path section was re-baseline
 against source `3e28c16f4`. Other sections retain their upstream baselines;
 this scoped update does not revalidate their hosted CI or live status.
 
+## A Claude agent as a model (2026-12-31)
+
+The `claude-agent` dialect answers model requests with a signed-in Claude agent
+program over ACP, while Loom keeps the loop and every tool
+([ADR-024](adr/024-a-claude-agent-stands-as-a-model.md),
+[the provider's page](architecture/claude-agent.md)). It has run in a real
+session with code mode, a held command longer than a minute and a subagent,
+against the real agent program and a scripted model server. On 2027-01-01
+it ran once on a real login, on macOS, with code mode, parallel commands and a
+subagent: seven replies, and about 65,000 tokens written to the cache by the first
+request. Compaction, rewind, a restart in the middle of a conversation,
+cancelling and a spent plan limit have only been tested with scripted parts.
+
 ## The router as a coordinator (2026-12-27)
 
 A project's router is being given the powers of a Claude project's coordinator,

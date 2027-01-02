@@ -100,6 +100,22 @@ import provider/stream.{
 /// The `api` string stamped on assistant messages produced here.
 pub const api_name = "anthropic-messages"
 
+/// The `api` string for the same stream answered by a signed-in Claude agent.
+///
+/// It is a name of its own because the reply was made under another program's
+/// instructions and another billing arrangement, and a later reader of the
+/// conversation can only tell the two apart by this.
+pub const agent_api_name = "claude-agent"
+
+/// Who produced the event stream being folded.
+type Source {
+  /// The Messages API itself, reached with a key.
+  MessagesApi
+
+  /// A signed-in Claude agent, through a bridge that writes the same events.
+  ClaudeAgent
+}
+
 // Output at or below this token count is "negligible" for the overflow
 // computation: a response this short cannot be a substantive answer that
 // merely tripped a counter (spec §1.5 requires the negligible-output
@@ -113,6 +129,7 @@ pub opaque type Accumulator {
   /// until the response status arrives; once `done` is `True` no further
   /// event changes anything.
   Accumulator(
+    source: Source,
     resolved: ResolvedModel,
     now: Int,
     status: Int,
@@ -146,6 +163,23 @@ type BlockAcc {
 }
 
 // --- request construction -----------------------------------------------
+
+/// The `api` string a source stamps on its messages.
+fn source_api(source: Source) -> String {
+  case source {
+    MessagesApi -> api_name
+    ClaudeAgent -> agent_api_name
+  }
+}
+
+/// How a source's tokens were paid for. A plan's tokens have no price of their
+/// own, so they are never reported as ordinary API usage.
+fn source_billing(source: Source) -> usage_evidence.Billing {
+  case source {
+    MessagesApi -> usage_evidence.Api
+    ClaudeAgent -> usage_evidence.Other
+  }
+}
 
 /// Builds the streaming Messages API request. The API key flows into the
 /// `x-api-key` header and nowhere else.
@@ -753,8 +787,33 @@ pub fn response_machine(
   resolved: ResolvedModel,
   now now: Int,
 ) -> ResponseMachine(Accumulator) {
+  machine_for(MessagesApi, resolved, now)
+}
+
+/// The response machine for a Claude agent's reply, which a bridge writes as a
+/// Messages API stream. Only the recorded identity and billing differ.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // let machine = anthropic.agent_response_machine(resolved, now: 1000)
+/// ```
+pub fn agent_response_machine(
+  resolved: ResolvedModel,
+  now now: Int,
+) -> ResponseMachine(Accumulator) {
+  machine_for(ClaudeAgent, resolved, now)
+}
+
+/// Builds the fold both entry points share.
+fn machine_for(
+  source: Source,
+  resolved: ResolvedModel,
+  now: Int,
+) -> ResponseMachine(Accumulator) {
   ResponseMachine(
     init: Accumulator(
+      source:,
       resolved:,
       now:,
       status: 0,
@@ -775,7 +834,7 @@ pub fn response_machine(
       response_model: None,
       done: False,
       witness: usage_witness.new(),
-      evidence: usage_evidence.unknown(usage_evidence.Api),
+      evidence: usage_evidence.unknown(source_billing(source)),
     ),
     on_status: fn(acc, status, headers) {
       Accumulator(..acc, status:, retry_after_ms: wire.retry_after_ms(headers))
@@ -966,7 +1025,7 @@ fn apply_message_start(acc: Accumulator, started: JsonValue) -> Accumulator {
   Accumulator(
     ..acc,
     witness:,
-    evidence: usage_witness.snapshot(witness, usage_evidence.Api),
+    evidence: usage_witness.snapshot(witness, source_billing(acc.source)),
     response_id: option.or(
       option.from_result(wire.string_field(started, "id")),
       acc.response_id,
@@ -1287,7 +1346,7 @@ fn merge_delta_usage(acc: Accumulator, usage: JsonValue) -> Accumulator {
   Accumulator(
     ..acc,
     witness:,
-    evidence: usage_witness.snapshot(witness, usage_evidence.Api),
+    evidence: usage_witness.snapshot(witness, source_billing(acc.source)),
     input: wire.count_field_or(usage, "input_tokens", or: acc.input),
     output: wire.count_field_or(usage, "output_tokens", or: acc.output),
     cache_read: wire.count_field_or(
@@ -1377,7 +1436,7 @@ fn settle_with_stop(
       evidence: usage_witness.finished(
         acc.witness,
         required_usage_fields,
-        usage_evidence.Api,
+        source_billing(acc.source),
       ),
     )
 
@@ -1412,7 +1471,7 @@ fn settle_with_stop(
   let assistant =
     AssistantMessage(
       content:,
-      api: api_name,
+      api: source_api(acc.source),
       provider: acc.resolved.provider,
       model: acc.resolved.model_id,
       response_model: acc.response_model,

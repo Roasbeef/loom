@@ -2819,3 +2819,68 @@ pub fn a_profile_approval_ceiling_refuses_what_it_cannot_read_test() {
   assert catalog.parse(with_profile("approval_ceiling = \"any\"\n"))
     == Error("profiles.narrow.approval_ceiling must be a table")
 }
+
+// An agent entry names a program and a login token, and nothing else: there is
+// no address to send to and no choice of how to sign in.
+fn agent_catalogue(fields: String) -> String {
+  minimal
+  |> string.replace("dialect = \"anthropic\"", "dialect = \"claude-agent\"")
+  |> string.replace("api_key_env = \"KEY\"", fields)
+}
+
+pub fn a_claude_agent_entry_names_its_program_and_its_token_test() {
+  let assert Ok(parsed) =
+    catalog.parse(agent_catalogue(
+      "api_key_env = \"LOGIN\"\ncommand = [\"node\", \"/opt/agent/index.js\"]",
+    ))
+    as "a complete agent entry must parse"
+  let assert Ok(entry) = catalog.find(parsed, "one")
+    as "the agent entry keeps its own catalogue identity"
+
+  assert entry.dialect
+    == catalog.ClaudeAgent(command: ["node", "/opt/agent/index.js"])
+  assert catalog.dialect_to_string(entry.dialect) == "claude-agent"
+  assert entry.base_url == ""
+  assert entry.api_key_env == "LOGIN"
+  assert catalog.output_cap(entry.dialect) == catalog.CapSent
+}
+
+pub fn a_claude_agent_entry_takes_no_address_and_no_other_login_test() {
+  let complete = "api_key_env = \"LOGIN\"\ncommand = [\"agent\"]\n"
+  list.each(
+    [
+      #(
+        "base_url = \"https://other.example\"",
+        "models.one.base_url is not supported for claude-agent",
+      ),
+      #(
+        "auth = \"api-key\"",
+        "models.one.auth is not supported for claude-agent",
+      ),
+    ],
+    fn(example) {
+      assert catalog.parse(agent_catalogue(complete <> example.0))
+        == Error(example.1)
+    },
+  )
+
+  let assert Error(_) =
+    catalog.parse(agent_catalogue(complete <> "profile = \"default\""))
+    as "a login profile belongs to the other subscription dialect"
+  let assert Error(_) =
+    catalog.parse(agent_catalogue("api_key_env = \"LOGIN\""))
+    as "an agent entry with no program cannot start anything"
+  let assert Error(_) = catalog.parse(agent_catalogue("command = [\"agent\"]"))
+    as "an agent entry with no login token cannot sign in"
+}
+
+pub fn only_a_claude_agent_entry_may_name_a_program_test() {
+  let text =
+    string.replace(
+      minimal,
+      "api_key_env = \"KEY\"",
+      "api_key_env = \"KEY\"\ncommand = [\"agent\"]",
+    )
+  assert catalog.parse(text)
+    == Error("models.one.command is only supported for claude-agent")
+}

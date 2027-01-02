@@ -13,9 +13,10 @@
 
 import client/auxiliary
 import client/catalog.{
-  type Dialect, Anthropic, CapNotSent, CapSent, CodexSubscription, Gemini,
-  OpenAiCompatible, OpenAiResponses,
+  type Dialect, Anthropic, CapNotSent, CapSent, ClaudeAgent, CodexSubscription,
+  Gemini, OpenAiCompatible, OpenAiResponses,
 }
+import client/claude_agent/dialogue
 import client/insight_failure.{A, B, Terminal}
 import client/insight_recipient
 import client/insight_route
@@ -32,6 +33,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import provider/gateway as provider_gateway
 import provider/http
+import provider/model
 import provider/secret
 import session_view/insight/progress
 import session_view/insight/spend
@@ -97,10 +99,12 @@ fn dialects() -> List(Dialect) {
     OpenAiResponses,
     Gemini,
     CodexSubscription(profile: "default"),
+    ClaudeAgent(command: ["agent"]),
   ]
   list.each(all, fn(dialect) {
     case dialect {
       Anthropic
+      | ClaudeAgent(command: _)
       | OpenAiCompatible
       | OpenAiResponses
       | Gemini
@@ -116,6 +120,13 @@ fn catalogue_text(dialect: Dialect) -> String {
   catalogue_with(dialect, registered_max)
 }
 
+// What the bridge tells an agent for a request: its words, as the opening
+// prompt, and its limit, which travels in the agent's environment.
+fn told(request: model.ProviderRequest) -> String {
+  string.inspect(dialogue.plain(dialogue.opening(request.messages)))
+  <> string.inspect(request.max_output_tokens)
+}
+
 // The catalogue with an entry whose own maximum output is `maximum`.
 fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
   let common =
@@ -124,6 +135,9 @@ fn catalogue_with(dialect: Dialect, maximum: Int) -> String {
     <> int.to_string(maximum)
     <> "\n"
   let body = case dialect {
+    ClaudeAgent(command: _) ->
+      "dialect = \"claude-agent\"\ncommand = [\"agent\"]\n"
+      <> "api_key_env = \"KEY\"\n"
     Anthropic ->
       "dialect = \"anthropic\"\nbase_url = \"https://fixture-a.invalid\"\n"
       <> "api_key_env = \"KEY\"\n"
@@ -181,6 +195,18 @@ fn gateway_with(
           },
         ),
       )
+    ClaudeAgent(command: _) ->
+      provider_gateway.with_agent_transport(
+        gateway,
+        provider_gateway.AgentTransport(
+          prepare_streaming: fn(_launch, _target, request, events) {
+            transport.prepare_streaming(
+              http.HttpRequest("POST", "/agent", [], told(request)),
+              events,
+            )
+          },
+        ),
+      )
     Anthropic | OpenAiCompatible | OpenAiResponses | Gemini -> gateway
   }
 }
@@ -208,7 +234,7 @@ fn usage_fields(reply: Reply, complete: String, malformed: String) -> String {
 fn answer_text(dialect: Dialect, reply: Reply) -> String {
   let cut = reply == CutShort
   case dialect {
-    Anthropic -> {
+    Anthropic | ClaudeAgent(command: _) -> {
       let start_usage =
         usage_fields(
           reply,
@@ -367,7 +393,8 @@ fn partial_text(dialect: Dialect) -> String {
       data(
         "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Ans\"}],\"role\":\"model\"},\"index\":0}]}",
       )
-    Anthropic -> first_events(answer_text(dialect, WithUsage), 3)
+    Anthropic | ClaudeAgent(command: _) ->
+      first_events(answer_text(dialect, WithUsage), 3)
     OpenAiCompatible | OpenAiResponses | CodexSubscription(profile: _) ->
       first_events(answer_text(dialect, WithUsage), 1)
   }
@@ -427,6 +454,7 @@ fn without_end(dialect: Dialect) -> String {
   case dialect {
     Gemini -> whole
     Anthropic
+    | ClaudeAgent(command: _)
     | OpenAiCompatible
     | OpenAiResponses
     | CodexSubscription(profile: _) -> {
@@ -942,7 +970,11 @@ pub fn no_two_dialects_share_a_recipient_test() {
 
 pub fn no_fixture_names_a_real_model_test() {
   each_dialect(fn(dialect) {
-    let text = string.lowercase(catalogue_text(dialect))
+    // A Claude agent's dialect has the vendor's name in it, which isn't a
+    // model's.
+    let text =
+      string.lowercase(catalogue_text(dialect))
+      |> string.replace("\"claude-agent\"", "")
     list.each(
       ["claude", "gpt", "gemini-", "glm", "kimi", "llama", "o1", "o3", "sonnet"],
       fn(real) {
@@ -969,7 +1001,7 @@ fn default_base(dialect: Dialect) -> String {
     OpenAiCompatible -> "https://fixture-o.invalid/v1"
     OpenAiResponses -> "https://fixture-r.invalid/v1"
     Gemini -> "https://fixture-g.invalid/v1beta"
-    CodexSubscription(profile: _) -> ""
+    CodexSubscription(profile: _) | ClaudeAgent(command: _) -> ""
   }
 }
 

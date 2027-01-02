@@ -2242,6 +2242,7 @@ fn adapter_api(dialect: catalog.Dialect) -> String {
     catalog.OpenAiCompatible -> openai.api_name
     catalog.OpenAiResponses -> responses.api_name
     catalog.CodexSubscription(profile: _) -> responses.subscription_api_name
+    catalog.ClaudeAgent(command: _) -> anthropic.agent_api_name
     catalog.Gemini -> gemini.api_name
   }
 }

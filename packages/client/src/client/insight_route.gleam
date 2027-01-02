@@ -193,6 +193,7 @@ fn plain_model_id(entry: CatalogModel) -> Result(Nil, NoRoute) {
     catalog.Anthropic
     | catalog.OpenAiCompatible
     | catalog.OpenAiResponses
+    | catalog.ClaudeAgent(command: _)
     | catalog.CodexSubscription(profile: _) -> Ok(Nil)
   }
 }
