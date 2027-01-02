@@ -837,6 +837,7 @@ fn build(
         close_scope(registered, candidate, incarnation)
         owner_port.stop(port)
       },
+      leave: fn() { leave(registered, candidate, joined) },
     ),
     tools: remote.tools,
     clock: executor_clock,
@@ -1021,6 +1022,7 @@ pub fn failed_by(refusal: protocol.Refusal) -> session_states.Failure {
     | protocol.ScopeNotOpen
     | protocol.ScopeClosing
     | protocol.UncleanClose(..)
+    | protocol.Detached(..)
     | protocol.CapacityExhausted(..)
     | protocol.BudgetExhausted(..)
     | protocol.VersionMismatch(..)
@@ -1557,6 +1559,33 @@ fn live_jobs(
 
 // --- close ----------------------------------------------------------------------
 
+// An untrusted executor is reached through a link that lives in this VM and
+// ends with it, and its vocabulary carries no detach, so its scope closes as it
+// did before. The reply is waited for briefly: a daemon's whole drain is a few
+// seconds, shared by every session it holds.
+/// Asks a trusted executor to keep this session's running calls.
+fn leave(
+  registered: Registered,
+  candidate: Candidate,
+  joined: surface.Surface(RemoteCensus),
+) -> Nil {
+  case candidate.executor.trust {
+    executors.Untrusted(..) -> Nil
+    executors.Trusted ->
+      case surface.detach(joined, detach_within_ms) {
+        0 -> Nil
+        running ->
+          log.info(registered.logger, "workspace.left_running", [
+            field.ident(key: "session", value: registered.session),
+            field.text(key: "executor", value: candidate.executor.name),
+            field.count(key: "calls", value: running),
+          ])
+      }
+  }
+}
+
+const detach_within_ms = 1000
+
 // Asks the executor to close the scope and records what it reports. An answer
 // that is a refusal, or no answer, records nothing, and says so in the log: a
 // close lost while the executor was stopping leaves its scope open with no one
@@ -1586,6 +1615,10 @@ fn close_scope(
         )
       Nil
     }
+
+    // This daemon detached first, so the scope stays open on purpose and the
+    // next open rebinds it. Nothing is recorded, as for any open scope.
+    Error(CloseRefused(protocol.Detached(..))) -> Nil
 
     // Nothing is recorded, so the scope may stay open on the executor. The
     // warning names everything an operator needs to find it.

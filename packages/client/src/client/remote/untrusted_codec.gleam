@@ -1583,6 +1583,8 @@ fn encode_refusal(refusal: protocol.Refusal) -> JsonValue {
       tagged("capacity_exhausted", [#("limit", json.Int(limit))])
     protocol.BudgetExhausted(limit:) ->
       tagged("budget_exhausted", [#("limit", json.Int(limit))])
+    protocol.Detached(running:) ->
+      tagged("detached", [#("running", json.Int(running))])
     protocol.VersionMismatch(supported:) ->
       tagged("version_mismatch", [#("supported", json.Int(supported))])
     protocol.WorkspaceMismatch(stored:) ->
@@ -1638,6 +1640,10 @@ fn decode_refusal(
     "budget_exhausted" -> {
       use limit <- result.map(nat_field(fields, "limit"))
       protocol.BudgetExhausted(limit:)
+    }
+    "detached" -> {
+      use running <- result.map(nat_field(fields, "running"))
+      protocol.Detached(running:)
     }
     "version_mismatch" -> {
       use supported <- result.map(int_field(fields, "supported"))

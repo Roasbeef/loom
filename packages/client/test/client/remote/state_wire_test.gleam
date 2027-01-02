@@ -211,8 +211,8 @@ fn apply(
 // Version 7 (protocol-change/111) added the host seam to the MCP plan and
 // left the state messages as version 6 made them. Versions 8 and 9 are the
 // session's limits (protocol-change/148 and 155) and leave them alone too.
-pub fn the_vocabulary_is_at_version_nine_test() {
-  assert protocol.version == 10
+pub fn the_vocabulary_is_at_version_eleven_test() {
+  assert protocol.version == 11
 }
 
 pub fn an_attach_from_a_version_five_peer_is_refused_test() {

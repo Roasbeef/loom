@@ -483,6 +483,7 @@ fn uncarried(message: HostMessage(RemoteCensus)) -> Outbound {
     | protocol.ListUnacked(..)
     | protocol.Ack(..)
     | protocol.Close(..)
+    | protocol.Detach(..)
     | protocol.StateCapture(..)
     | protocol.StateApply(..)
     | protocol.StateChunk(..)
