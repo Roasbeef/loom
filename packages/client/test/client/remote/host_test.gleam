@@ -366,6 +366,62 @@ pub fn closing_with_a_live_run_marks_it_unknown_and_reports_the_plane_test() {
   stop(rig)
 }
 
+fn detach(rig: Rig, incarnation: Int, attach_token: BitArray) -> Int {
+  let reply = process.new_subject()
+  address.deliver(
+    rig.address,
+    protocol.Detach(session: "s1", incarnation:, token: attach_token, reply:),
+  )
+  let assert Ok(running) = process.receive(reply, 5000)
+    as "the host answers a detach"
+  running
+}
+
+// A daemon that is restarting detaches, then tears its runtime down: the
+// waiter is killed and the scope is asked to close. Neither may end the call.
+pub fn a_detached_call_outlives_its_waiter_and_the_close_test() {
+  let rig = rig(fixtures.Held)
+  let assert Ok(_attached) = attach(rig, 0, token(1))
+  let run = fixtures.tool_run("call_1", 0)
+  let caller =
+    process.spawn_unlinked(fn() {
+      let _reply = send_run(rig, run, 0, token(1))
+      process.sleep_forever()
+    })
+  assert running(rig, "call_1")
+  assert detach(rig, 0, token(1)) == 1
+  process.kill(caller)
+  assert close(rig, 0) == Error(protocol.Detached(1))
+  assert query(rig, run) == Ok(protocol.Admitted)
+  assert fixtures.closes(rig.probe) == 0
+
+  // The next daemon rebinds the scope and is handed the result of the one run.
+  let assert Ok(_attached) = attach(rig, 0, token(2))
+  let waiting = send_run(rig, run, 0, token(2))
+  fixtures.release(rig.probe)
+  assert heard(waiting) == protocol.RunFinished(fixtures.expected_outcome(run))
+  assert fixtures.run_count(rig.probe, "call_1") == 1
+
+  // The attach took the detach back, so a close is an ordinary close again.
+  assert close(rig, 0) == Ok(protocol.AllRetired)
+  stop(rig)
+}
+
+pub fn detaching_an_idle_or_superseded_scope_changes_nothing_test() {
+  let rig = rig(fixtures.Held)
+  let assert Ok(_attached) = attach(rig, 0, token(1))
+  assert detach(rig, 0, token(1)) == 0
+
+  // A dead runtime's late detach must not pin a scope a newer one holds.
+  let assert Ok(_rebound) = attach(rig, 0, token(2))
+  let run = fixtures.tool_run("call_1", 0)
+  let _waiting = send_run(rig, run, 0, token(2))
+  assert running(rig, "call_1")
+  assert detach(rig, 0, token(1)) == 0
+  assert close(rig, 0) == Ok(protocol.AllRetired)
+  stop(rig)
+}
+
 pub fn reopening_after_a_clean_close_builds_a_new_plane_test() {
   let rig = rig(fixtures.Open)
   let assert Ok(protocol.Attached(census: "census-0", ..)) =
@@ -1139,7 +1195,7 @@ pub fn a_version_4_attach_is_refused_and_the_host_stays_up_test() {
   let assert Ok(answer) = process.receive(reply, 5000)
     as "the host answers a version 4 attach"
   assert answer == Error(protocol.VersionMismatch(supported: protocol.version))
-  assert protocol.version == 10
+  assert protocol.version == 11
   assert process.is_alive(rig.pid)
   let assert Ok(_attached) = attach(rig, 0, token(1))
   stop(rig)
@@ -1186,7 +1242,7 @@ pub fn a_version_5_attach_is_refused_and_the_host_stays_up_test() {
   let assert Ok(answer) = process.receive(reply, 5000)
     as "the host answers a version 5 attach"
   assert answer == Error(protocol.VersionMismatch(supported: protocol.version))
-  assert protocol.version == 10
+  assert protocol.version == 11
   assert process.is_alive(rig.pid)
   let assert Ok(_attached) = attach(rig, 0, token(1))
   stop(rig)

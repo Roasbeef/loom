@@ -143,6 +143,16 @@ pub fn daemon_shipped_remote_restart_test_() -> EunitTest {
   shipped(restart_drill)
 }
 
+/// Stops the orchestrator with `SIGTERM`, as an upgrade does, while a remote
+/// `bash` call runs, and starts it again.
+///
+/// ## Examples
+///
+/// `bash scripts/test.sh client --match 'client@daemon_shipped_remote_test:'`.
+pub fn daemon_shipped_remote_upgrade_test_() -> EunitTest {
+  shipped(upgrade_drill)
+}
+
 /// Drops the distribution connection between the daemons while a remote `bash`
 /// call runs.
 ///
@@ -772,6 +782,34 @@ fn restart_drill(prepared: Fixture) -> Nil {
         let #(_first, session, terminal) = start_slow_call(prepared, keys, url)
         remote_daemons.crash(prepared.orchestrator)
         tui_driver.stop(terminal)
+        let second = remote_daemons.start(prepared.orchestrator)
+        let control = remote_daemons.open_control(second)
+        let recovered = remote_daemons.reopen_session(control, 10, session)
+        assert remote_daemons.settled_state(recovered) == "resident"
+        let terminal = remote_daemons.attach(second, session)
+        remote_daemons.await_answers(terminal, [slow_answer], 60_000)
+      },
+    )
+  let assert Ok(requests) = report
+    as "the provider saw the prompt and the recovered result, nothing else"
+  assert_ran_once(prepared, requests)
+}
+
+// The orchestrator is stopped in the ordinary way while the call runs. A
+// planned restart must lose no more than a crash does: the call goes on, and the
+// reopened session is handed its outcome.
+fn upgrade_drill(prepared: Fixture) -> Nil {
+  let keys = provision(prepared)
+  make_checkout(prepared)
+  let #(Nil, report) =
+    provider.with_server_for(
+      slow_script(),
+      provider.OnlySuccessful,
+      restart_budget_ms,
+      fn(url) {
+        let #(_first, session, terminal) = start_slow_call(prepared, keys, url)
+        tui_driver.stop(terminal)
+        remote_daemons.terminate(prepared.orchestrator)
         let second = remote_daemons.start(prepared.orchestrator)
         let control = remote_daemons.open_control(second)
         let recovered = remote_daemons.reopen_session(control, 10, session)

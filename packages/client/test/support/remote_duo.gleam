@@ -246,7 +246,7 @@ pub fn configure(
     duo.bravo,
     string.join(
       [
-        remote_daemons.model_table("http://127.0.0.1:9"),
+        recipient_model_table(),
         remote_daemons.distribution_table(keys.bravo, keys.authority, [
           Trust(keys.alpha.node, keys.alpha.pin),
         ]),
@@ -327,7 +327,7 @@ pub fn configure_members(
     duo.bravo,
     string.join(
       [
-        remote_daemons.model_table("http://127.0.0.1:9"),
+        recipient_model_table(),
         remote_daemons.distribution_table(keys.bravo, keys.authority, [
           trust(keys.alpha),
           trust(keys.executor),
@@ -612,4 +612,14 @@ pub fn await_peer_messages(
     })
     as { "the transcript holds the message " <> text }
   Nil
+}
+
+// `bravo` holds the recipient of every peer message, and a delivery wakes it
+// against a model URL with nothing listening. The default retry ladder never
+// gives up, and a run survives a daemon restart, so a later message would wait
+// behind that run for good. One attempt fails the run and leaves the recipient
+// idle, which is what the fixtures count on.
+fn recipient_model_table() -> String {
+  remote_daemons.model_table("http://127.0.0.1:9")
+  <> "\n[retry]\nattempts = 1\n"
 }

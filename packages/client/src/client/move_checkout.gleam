@@ -753,6 +753,7 @@ fn classified(refusal: protocol.Refusal) -> LandFailure {
     | protocol.ScopeNotOpen
     | protocol.ScopeClosing
     | protocol.UncleanClose(..)
+    | protocol.Detached(..)
     | protocol.CapacityExhausted(..)
     | protocol.BudgetExhausted(..)
     | protocol.VersionMismatch(..)

@@ -201,7 +201,7 @@ PR #819's parallel reimplementation lost.
 When a workspace host starts it returns what the orchestrator needs to build
 the prompt and the tool table: platform and enforcement level, the toolchain
 probe, available language servers, helper degradation, the shell, the Git
-program (`host_git.program`, `workspace_plane.gleam:595`, probes the host it runs on),
+program (`host_git.program`, `workspace_plane.gleam:601`, probes the host it runs on),
 the workspace root as an opaque string, the guidance files' text, the project
 hook files' bytes and the base policy summary. The orchestrator renders and
 pins the prompt from it, exactly as it pins guidance today, and checks the
@@ -478,7 +478,7 @@ call that was `admitted` into `unknown`, as for any executor restart.
 reserves `default_max_result_bytes` for every call, 16 MiB, twice the largest
 file `fs_read` returns (`client/remote/host.gleam:371`). The daemon passes it as
 `max_result_bytes` (`client/daemon/main.gleam:1399`) and the host hands it to
-`exec_ledger.admit` (`client/remote/host.gleam:1790`). The ledger's byte budget
+`exec_ledger.admit` (`client/remote/host.gleam:1805`). The ledger's byte budget
 is `default_max_ledger_bytes`, 512 MiB (`storage/exec_ledger.gleam:570`), and
 `require_budget` refuses a call when the bytes held by `admitted` and
 `terminal` rows plus the new reservation would pass it

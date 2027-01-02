@@ -2854,8 +2854,9 @@ pub type Resident {
     /// The fatal roots, named for the log line. Read once, immediately after
     /// publication, by the assembly host that monitors them.
     children: List(#(String, Pid)),
-    /// The tree and session a graceful drain reaches strands through.
-    drain: api.Drain,
+    /// Keeps a remote workspace's running calls when the daemon stops
+    /// (`WorkspacePlane.leave`).
+    leave: fn() -> Nil,
     /// Immutable-record reads without retaining the runtime effect graph.
     result_reader: storage_snapshot.Reader,
   )
@@ -2879,7 +2880,7 @@ pub fn resident(instance: Instance) -> Resident {
     worktree: instance.worktree,
     insights: instance.insights,
     children: instance_children(instance),
-    drain: api.draining(instance.runtime),
+    leave: instance.plane.leave,
     result_reader: instance.runtime.session.snapshot_reader,
   )
 }
@@ -2910,18 +2911,14 @@ pub fn resident_children(resident: Resident) -> List(#(String, Pid)) {
 /// ```
 @internal
 pub fn drain_resident(resident: Resident, within_ms: Int) -> Nil {
-  let deadline = bootstrap.monotonic_time_ms() + int.max(within_ms, 0)
-
-  // The gateway owns the admission fence. Fence and return held input before
-  // aborting, so a terminal hint cannot admit it into a successor during drain.
+  // The gateway owns the admission fence, so held input is returned first.
   hub.drain_held_within(resident.gateway, int.max(within_ms, 0))
 
-  // Cancellation retains the existing durable Aborted path. Socket flushes
-  // and runtime settlement spend the same remaining instance budget.
-  api.drain_within(
-    resident.drain,
-    within_ms: int.max(deadline - bootstrap.monotonic_time_ms(), 0),
-  )
+  // Nothing is aborted. An operation that is running stays open in the store,
+  // as it does when one session is stopped, and resumes when the next daemon
+  // opens the session (protocol-change/176). This must run before the runtime
+  // is closed: closing it kills what waits on the executor's calls.
+  resident.leave()
 }
 
 /// Composes the peer router after the existing per-execution host wrapper.
@@ -4926,6 +4923,21 @@ fn assemble_in(
   let half = case alongside {
     Some(#(_, machines)) ->
       Half(..half, decls: also_machine.offer(half.decls, machines.names))
+    None -> half
+  }
+
+  // A daemon that stops asks the second machine to keep its calls too.
+  let half = case alongside {
+    Some(#(holder, _)) -> {
+      let own = half.plane.leave
+      Half(
+        ..half,
+        plane: workspace_plane.WorkspacePlane(..half.plane, leave: fn() {
+          own()
+          also_machine.leave(holder)
+        }),
+      )
+    }
     None -> half
   }
 
