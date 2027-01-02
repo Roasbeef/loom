@@ -3447,6 +3447,41 @@ pub fn a_router_runs_programs_of_its_own_apart_from_itself_test() {
   process.trap_exits(False)
 }
 
+// An owner can keep the tool from a router, and give it back to the same one later.
+pub fn a_router_goes_without_programs_where_they_are_disabled_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-no-program")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let settings = settings(seen)
+  let without =
+    boot_with(
+      scratch <> "/state",
+      serve.Settings(..settings, deactivated_tools: ["run_program"]),
+    )
+  let project =
+    text_of(
+      command(without, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  let _ = post(without, project, "n2", "how many items wait?")
+  assert until_asked(seen)
+    == list.filter(router_tools, fn(name) { name != "run_program" })
+  let _ = await_entries(without, project, 2)
+  stop(without)
+  let _ = drain(seen)
+
+  let with = boot_with(scratch <> "/state", settings)
+  project_start.reopen(with.env)
+  let _ = post(with, project, "n3", "hello")
+  assert until_asked(seen) == router_tools
+  stop(with)
+  process.trap_exits(False)
+}
+
 // Says what is in a file of its directory.
 const peeking =
   "import cap/fs

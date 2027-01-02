@@ -5278,6 +5278,10 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
+    |> list.append(
+      program_tools(settings.project)
+      |> contributions.deactivate(settings.deactivated_tools),
+    )
     |> list.append(lookup_tools(settings.project, mcp_layer, logger))
     |> list.append(
       file_tools(settings.project_files, settings.project)
@@ -7613,13 +7617,7 @@ fn project_shaped(
         project_standing.Router(..) -> [
           contributions.Contribution(
             contributions.BuiltIn,
-            list.append(project_tools.router_tools(seam), [
-              project_tools.program_tool(
-                project_program.seams(),
-                project_program.bounds(),
-                seam.program,
-              ),
-            ]),
+            project_tools.router_tools(seam),
           ),
           contributions.Contribution(
             contributions.BuiltIn,
@@ -7651,6 +7649,25 @@ fn project_shaped(
           ])
         }
       }
+  }
+}
+
+/// The tool a router runs programs with (protocol-change/173). It is added after the
+/// registry is shaped, so that the owner can deactivate it by name.
+fn program_tools(
+  project: Option(project_standing.Seat),
+) -> List(contributions.Contribution) {
+  case project {
+    Some(project_standing.Seat(standing: project_standing.Router(..), seam:, ..)) -> [
+      contributions.Contribution(contributions.BuiltIn, [
+        project_tools.program_tool(
+          project_program.seams(),
+          project_program.bounds(),
+          seam.program,
+        ),
+      ]),
+    ]
+    Some(project_standing.Seat(..)) | None -> []
   }
 }
 
@@ -7809,7 +7826,8 @@ fn lookup_tools(
 
 /// Brings the lookup tools of a router's strand in line with those registered. The
 /// strand's list is written when the router is first opened, and the owner may name
-/// a tool, drop one, or accept a changed one, any time after that. The router's own
+/// a tool, drop one, or accept a changed one, any time after that. So may they turn
+/// `run_program` on again. The router's own
 /// tools are left as they are, even one that this open did not register, such as
 /// `request_machine` while there is no other machine: it may be back at the next.
 fn refit_lookups(
@@ -7841,7 +7859,10 @@ fn refit_lookups(
           list.contains(registered, name) || list.contains(own, name)
         })
       let named =
-        list.filter(lookup_names(project), list.contains(registered, _))
+        list.filter(
+          [project_tools.program_tool_name, ..lookup_names(project)],
+          list.contains(registered, _),
+        )
       let wanted = list.unique(list.append(kept, named))
 
       // Most opens find nothing to change.

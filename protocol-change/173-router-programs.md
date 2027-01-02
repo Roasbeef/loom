@@ -67,6 +67,9 @@ closed, because a session runs the program it was built with.
 **Nothing is recorded in the ledger.** A restart ends the tool call that waits. The program, its
 end and its report are in the conversation of the session that ran it and in the router's.
 
+**Leaving it out.** `[tools] disabled = ["run_program"]` keeps it from every router of a daemon, and
+taking the line out gives it back at the next start.
+
 ## What it costs
 
 - What the router writes into a program goes to the machine that runs it, which may be the one the
@@ -76,6 +79,8 @@ end and its report are in the conversation of the session that ran it and in the
   tickets, the board, the shared files or what a lookup answered.
 - Somebody who can talk a router into something can talk it into a program. It reaches what a worker
   reaches, without the network. It can use the machine for five minutes, and leave a file that misleads a later program.
+- Nothing cleans up the files that programs leave. What Loom builds for a program is removed when it
+  ends. What the program wrote stays until another removes it or the disk is lost.
 - Opening the session and building the program take time on every call, about as long as a
   routine's do.
 - The new words in the prompt have not been measured against the old.
