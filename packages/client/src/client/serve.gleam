@@ -9154,7 +9154,7 @@ fn project_run_end(
   seat: Option(project_standing.Seat),
   agency_config: agency.Config,
 ) -> effects.Hooks {
-  // Only a seat that carries the signal, which is a router's, adds the hook.
+  // Only a seat that carries the signal adds the hook.
   case seat {
     Some(project_standing.Seat(run_ended: Some(ended), ..)) -> {
       // The slot is captured and not the record, as the other run-end wrappers
@@ -9163,7 +9163,7 @@ fn project_run_end(
       effects.Hooks(..hooks, run_end: fn(operation) {
         let follow_up = inner(operation)
 
-        // Only the end of the router's own run settles its batch.
+        // Only the end of the session's own run says anything, not a child's.
         case follow_up, agency.runs_for(agency_config, operation) {
           None, Ok(agency.OwnRun) -> ended()
           None, Ok(agency.ChildRun) | None, Error(_) | Some(_), _ -> Nil

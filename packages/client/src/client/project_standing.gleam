@@ -80,11 +80,10 @@ pub type Seat {
     /// Where a worker's commit scanner sends what it finds. A router has no
     /// log for the project to read, so it has none.
     feed: Option(project_scan.Feed),
-    /// What a router tells its project each time one of its runs ends, so the
-    /// project can end the router's turn at once instead of at the deadline.
-    /// A worker's runs say nothing to the project this way: its reports and the
-    /// scan of its log do. A routine's session tells it too, so that the project
-    /// closes the session.
+    /// What a session tells its project each time one of its own runs ends. A
+    /// router's ends its turn at once instead of at the deadline. A worker's
+    /// lets the project notice one that stopped without saying how it stands. A
+    /// routine's closes its session.
     run_ended: Option(fn() -> Nil),
     /// The owner's workspace the project is bound to. A worker's own workspace
     /// is a clone the host made, which carries none of the owner's untracked

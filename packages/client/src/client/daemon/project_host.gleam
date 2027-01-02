@@ -823,6 +823,7 @@ pub opaque type Message {
   StopTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   CloseTicket(ticket: String, by: String, reply: Subject(Result(Nil, String)))
   RouterRunEnded(at_ms: Int)
+  WorkerRunEnded(session: String)
   SessionGone(session: String, why: String)
   ReadTicket(ticket: String, reply: Subject(Result(JsonValue, Nil)))
   AnswerQuestion(
@@ -1668,6 +1669,22 @@ pub fn router_run_ended(handle: Handle, at_ms: Int) -> Nil {
   process.send(handle.commands, RouterRunEnded(at_ms))
 }
 
+/// Tells the actor that a run of the worker `session` ended. It is a cast, sent
+/// from that session's run-end hook. A worker says how its work stands with
+/// `project_report`, and nothing else moves its ticket, so a run that ends
+/// after no report, or after a report of progress, would leave the ticket
+/// working for ever and tell nobody. The actor records such a ticket as
+/// blocked, which hands it to the router and the board.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.worker_run_ended(handle, session_id)
+/// ```
+pub fn worker_run_ended(handle: Handle, session: String) -> Nil {
+  process.send(handle.commands, WorkerRunEnded(session))
+}
+
 /// Asks the actor for what a tick does: end a router's turn that has gone on too
 /// long, poll a source that is due, and perform the rows whose time has come.
 /// The actor ticks by itself every `tick_ms`, and a caller that owns its clock
@@ -2296,6 +2313,8 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     }
     RouterRunEnded(at_ms) ->
       actor.continue(perform_due(router_ran_out(host, at_ms)))
+    WorkerRunEnded(session) ->
+      actor.continue(perform_due(stopped_silent(host, session)))
     SessionGone(session, why) ->
       actor.continue(
         session_lost(host, session, why)
@@ -2921,6 +2940,31 @@ fn session_lost(host: Host, session: String, why: String) -> Host {
         ),
       )
     }
+  }
+}
+
+/// A worker's run ended. If its last word was progress, or it gave none, the
+/// ticket is recorded as blocked. It is a report and not a failure on purpose:
+/// the assignment and its session stay, so a message still reaches the same
+/// worker, and its next report replaces this one. A run that ends while a
+/// delivery still waits is not the end of the work.
+fn stopped_silent(host: Host, session: String) -> Host {
+  // A session with no live assignment has no ticket left to say this of.
+  case slot_holder(host, session) {
+    Error(Nil) -> host
+    Ok(#(ticket, seq)) ->
+      case ticket.latest, ticket.inbox {
+        None, [] | Some(model.Progress), [] -> {
+          log.warn(host.ports.logger, "project.worker_stopped_silent", [
+            field.ident(key: "ticket", value: ticket.id.value),
+          ])
+          committed_or_same(
+            host,
+            event.Reported(ticket.id, seq, model.Blocked, model.NoHead),
+          )
+        }
+        _, _ -> host
+      }
   }
 }
 
@@ -6472,9 +6516,13 @@ fn replay_now(host: Host, session: String, report: tools.WorkerReport) -> Host {
   case assignment_of(host, session) {
     Error(Nil) -> host
     Ok(#(ticket, _)) ->
-      case already_holds(host, ticket, report) {
-        True -> host
-        False -> report_now(host, session, report).0
+      case already_holds(host, ticket, report), ticket.latest, report.status {
+        True, _, _ -> host
+
+        // The scanner can hand over a progress report after the run that made
+        // it has ended. Taking it would put a stopped worker back to work.
+        False, Some(model.Blocked), tools.Progress -> host
+        False, _, _ -> report_now(host, session, report).0
       }
   }
 }
