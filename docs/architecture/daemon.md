@@ -531,7 +531,7 @@ The root then runs these steps:
    (`serve.drain_resident`) makes the session's gateway return queued
    prompts to their submitters, unsent, and then asks each workspace on an
    executor to keep the calls it has running
-   ([protocol-change/174](../../protocol-change/174-a-restart-keeps-running-work.md)).
+   ([protocol-change/176](../../protocol-change/176-a-restart-keeps-running-work.md)).
    Nothing is aborted: a running operation stays open in the store. The
    callbacks run outside the registry because delivering those returns
    re-authorizes each frame through the registry, which would otherwise

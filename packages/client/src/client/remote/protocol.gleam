@@ -189,7 +189,7 @@ import tools/tool
 /// Version 11 added `Detach`, the message by which an orchestrator that is
 /// restarting leaves its running calls in place, and the refusal `Detached`
 /// that a later `Close` of such a scope is answered with
-/// (protocol-change/174).
+/// (protocol-change/176).
 ///
 /// `Attach` must keep the shape it had in version 2. It is the first
 /// message a peer of any version sends, and the host matches the term it

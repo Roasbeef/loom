@@ -1,4 +1,4 @@
-# protocol-change/174: a restart keeps running work
+# protocol-change/176: a restart keeps running work
 
 **Status**: PROPOSED 2027-01-02.
 **Affects**: `HostMessage` gains `Detach` and `Refusal` gains `Detached`, so the version in `Attach`

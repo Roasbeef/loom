@@ -2916,7 +2916,7 @@ pub fn drain_resident(resident: Resident, within_ms: Int) -> Nil {
 
   // Nothing is aborted. An operation that is running stays open in the store,
   // as it does when one session is stopped, and resumes when the next daemon
-  // opens the session (protocol-change/174). This must run before the runtime
+  // opens the session (protocol-change/176). This must run before the runtime
   // is closed: closing it kills what waits on the executor's calls.
   resident.leave()
 }
