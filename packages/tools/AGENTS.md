@@ -1253,7 +1253,10 @@ holds `..` is refused there.
 its `Question` has options (`max_say_options`, `max_option_chars`). `note` decodes to a `NoteAct`, which always names
 a post, and `propose_setting` to a `SettingChange`. Which settings may be proposed is the host's to say.
 `routine` decodes to a `RoutineAct` (protocol-change/161): it proposes a program that runs on a schedule or takes such
-a proposal back, and it never approves or runs one.
+a proposal back, and it never approves or runs one. `program_tool` is the router's `run_program` (protocol-change/173),
+built apart from `router_tools` because the host says which modules there are and what bounds it. It waits for
+the end of a program that runs in another session, and with `module` it answers `codemode.module_text`. Its name is never `code_mode`,
+which a host runs beside the caller's workspace by name alone.
 `router_tool_names` is the project's half of the router's tool ceiling, and
 `client/project_standing` adds the built-ins that read the code. This package depends on the pure
 `project` package for its types.

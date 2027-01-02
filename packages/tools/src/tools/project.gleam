@@ -46,6 +46,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import project/model
+import tools/codemode
 import tools/tool.{type Ctx, type Tool, type ToolOutcome}
 
 /// The router's decision tool.
@@ -71,6 +72,9 @@ pub const setting_tool_name = "propose_setting"
 
 /// The tool the router and a worker leave an emoji on a message with.
 pub const react_tool_name = "react"
+
+/// The name of the router's code mode.
+pub const program_tool_name = "run_program"
 
 /// A worker's status tool.
 pub const report_tool_name = "project_report"
@@ -149,12 +153,13 @@ pub const max_start_text_chars = 4000
 ///   == [
 ///     "route", "project_read", "reply", "ticket", "say", "note",
 ///     "propose_setting", "remind", "routine", "start", "react",
+///     "run_program",
 ///   ]
 /// ```
 pub const router_tool_names = [
   route_tool_name, read_tool_name, reply_tool_name, ticket_tool_name,
   say_tool_name, note_tool_name, setting_tool_name, remind_tool_name,
-  routine_tool_name, start_tool_name, react_tool_name,
+  routine_tool_name, start_tool_name, react_tool_name, program_tool_name,
 ]
 
 /// A worker's project tools.
@@ -589,6 +594,37 @@ pub type Refusal {
   Unavailable(reason: String)
 }
 
+/// A program the router wants run, checked against the tool's own bounds.
+pub type ProgramWanted {
+  ProgramWanted(
+    /// The whole program.
+    source: String,
+    /// How long it may take, in milliseconds.
+    within_ms: Int,
+  )
+}
+
+/// How a program of the router's came to its end.
+pub type ProgramEnd {
+  /// It ran to its end, and this is what it reported.
+  Reported(text: String)
+
+  /// It was refused, did not build, or failed while it ran.
+  Broke(text: String)
+}
+
+/// The bounds of the router's programs.
+pub type ProgramBounds {
+  ProgramBounds(
+    /// The time a program gets when the call names none, in milliseconds.
+    default_within_ms: Int,
+    /// The most it gets, in milliseconds.
+    max_within_ms: Int,
+    /// The most bytes of source.
+    max_source_bytes: Int,
+  )
+}
+
 /// Whether a call leaves an emoji or takes it back.
 pub type ReactionAct {
   Leave
@@ -630,6 +666,9 @@ pub type Projects {
     remind: fn(Ctx, RemindAct) -> Result(String, Refusal),
     /// Proposes a code routine or takes one back, and answers its id.
     routine: fn(Ctx, RoutineAct) -> Result(String, Refusal),
+    /// Runs a program of the router's in a session apart from it and waits for its
+    /// end.
+    program: fn(Ctx, ProgramWanted) -> Result(ProgramEnd, Refusal),
     /// Starts a thread or a hand-off and answers its id and whether it waits.
     start: fn(Ctx, Opening) -> Result(#(String, OpeningFate), Refusal),
     /// Puts a proposed setting in front of the owner.
@@ -1948,6 +1987,126 @@ fn decode_routine_act(args: JsonValue) -> Result(RoutineAct, String) {
     "withdraw" -> result.map(filled(args, "routine"), WithdrawRoutine)
     other -> Error("unknown action `" <> other <> "`")
   }
+}
+
+// --- the router's programs ----------------------------------------------------
+
+/// The router's code mode: the language and the modules of `code_mode`, under a name
+/// of its own.
+///
+/// The name is what keeps the program out of the router's session. A host runs
+/// `code_mode` wherever the session's workspace is, by its name alone, whichever
+/// tool was registered under it. So a router never holds that name, and this one is
+/// known to nothing but the project.
+///
+/// It is not among `router_tools`, because only the host can say which modules a
+/// program may use.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project.program_tool(seams, bounds, seam.program).name == "run_program"
+/// ```
+pub fn program_tool(
+  seams: codemode.Seams,
+  bounds: ProgramBounds,
+  program: fn(Ctx, ProgramWanted) -> Result(ProgramEnd, Refusal),
+) -> Tool {
+  tool.Tool(
+    name: program_tool_name,
+    description: "Run a Gleam program and read what it reports. Use it to count, "
+      <> "compare or search more than a few reads would, to compute, or to run a "
+      <> "command on the code. Write `pub fn main() -> report.Outcome`, returning "
+      <> "`report.text(...)` or `report.value(...)`. The program runs in a sandbox of "
+      <> "its own, which may be on another machine. It has no network, none of your "
+      <> "other tools and nothing you have read, so put the data it needs in its "
+      <> "source. `project` in `run.json`, in the directory it starts in, is the path "
+      <> "of the project's files, as of the owner's last commit when that is another "
+      <> "machine. Files it writes in its own directory are there for your next "
+      <> "program. They change nothing in the project, and committing them loses them. "
+      <> "Changes to the code are a ticket's work. Pass `module`, such as `cap/fs`, "
+      <> "in place of `program` to read that module's functions. Its public types are "
+      <> "below; a field or parameter written `label: Type` is labelled. "
+      <> codemode.writing(seams),
+    prompt_snippet: None,
+    schema: tool.object_schema(
+      [
+        #("program", tool.string_property("the whole Gleam program")),
+        #(
+          "within_ms",
+          tool.integer_property(
+            "how long it may run; "
+            <> int.to_string(bounds.default_within_ms)
+            <> " if left out, "
+            <> int.to_string(bounds.max_within_ms)
+            <> " at most",
+          ),
+        ),
+        #(
+          "module",
+          tool.string_property("a module to read about, with no `program`"),
+        ),
+      ],
+      [],
+    ),
+    replay: tool.Never,
+    execution_mode: tool.Exclusive,
+    requirements: empty_requirements,
+    run: fn(ctx, args) {
+      use module <- tool.with_arg(tool.optional_string(args, "module"))
+
+      // Reading about a module starts nothing.
+      case module {
+        Some(name) ->
+          case codemode.module_text(seams, name) {
+            Ok(text) -> tool.success(text)
+            Error(why) -> tool.failure(why)
+          }
+        None -> run_wanted(ctx, args, bounds, program)
+      }
+    },
+  )
+}
+
+/// Hands one program to the host and turns its end into the call's outcome.
+fn run_wanted(
+  ctx: Ctx,
+  args: JsonValue,
+  bounds: ProgramBounds,
+  program: fn(Ctx, ProgramWanted) -> Result(ProgramEnd, Refusal),
+) -> ToolOutcome {
+  use wanted <- tool.with_arg(decode_program(args, bounds))
+  use end <- tool.or_outcome(program(ctx, wanted), refusal_outcome)
+
+  // A program that broke is a failed call, so the model reads why and mends it.
+  case end {
+    Reported(text:) -> tool.success(text)
+    Broke(text:) -> tool.failure(text)
+  }
+}
+
+/// Reads one program. A time outside the bounds is brought inside them, as the
+/// ordinary tool does.
+fn decode_program(
+  args: JsonValue,
+  bounds: ProgramBounds,
+) -> Result(ProgramWanted, String) {
+  use source <- result.try(filled(args, "program"))
+  use within <- result.try(tool.optional_int(args, "within_ms"))
+  use <- bool.lazy_guard(
+    when: string.byte_size(source) > bounds.max_source_bytes,
+    return: fn() {
+      Error(
+        "the program is longer than "
+        <> int.to_string(bounds.max_source_bytes)
+        <> " bytes",
+      )
+    },
+  )
+  let within_ms =
+    option.unwrap(within, bounds.default_within_ms)
+    |> int.clamp(min: 1000, max: bounds.max_within_ms)
+  Ok(ProgramWanted(source:, within_ms:))
 }
 
 // --- start --------------------------------------------------------------------
