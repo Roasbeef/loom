@@ -459,6 +459,7 @@ fn by_hand(incoming: Event) -> Bool {
     | event.Reported(_, _, _, _)
     | event.HeadObserved(_, _, _)
     | event.ReviewRequested(_, _, _)
+    | event.PublishedUnchecked(_, _)
     | event.InputFailed(_, _)
     | event.InputDelivered(_, _)
     | event.CheckFinished(_, _)

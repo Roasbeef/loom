@@ -1482,6 +1482,39 @@ pub fn a_later_commit_invalidates_a_passed_check_test() {
     == Error(event.NotPublishable(ticket_of("c1")))
 }
 
+// protocol-change/174: a project with no check may publish what an idle
+// worker left, and only what would have been checked.
+pub fn a_head_with_no_check_publishes_without_a_person_test() {
+  let idle =
+    run(working(), [
+      waiting_report(head_at("a", ProtectedPathsUntouched), NoQuestion),
+    ])
+  let #(published, effects) =
+    step(idle, event.PublishedUnchecked(ticket_of("c1"), CommitId("a")))
+  assert effects
+    == [PublishBranch(ticket_of("c1"), "project/t-c1", CommitId("a"))]
+  assert ticket(published, ticket_of("c1")).readiness
+    == readiness.Published(model.PrincipalId("project.handover"), CommitId("a"))
+
+  assert engine.apply(
+      idle,
+      event.PublishedUnchecked(ticket_of("c1"), CommitId("zzz")),
+    )
+    == Error(event.Stale(ticket_of("c1")))
+}
+
+pub fn a_protected_change_is_never_published_without_a_person_test() {
+  let held =
+    run(working(), [
+      waiting_report(head_at("a", model.ProtectedPathsTouched), NoQuestion),
+    ])
+  assert engine.apply(
+      held,
+      event.PublishedUnchecked(ticket_of("c1"), CommitId("a")),
+    )
+    == Error(event.Stale(ticket_of("c1")))
+}
+
 pub fn a_person_may_publish_past_a_failing_check_test() {
   let failed =
     run(working(), [

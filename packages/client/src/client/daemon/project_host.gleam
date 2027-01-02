@@ -62,6 +62,7 @@ import client/notes
 import client/peer_mail
 import client/project_conversation
 import client/project_github
+import client/project_handover
 import client/project_jev_judge
 import client/project_judge
 import client/project_lookup.{type Form, type Known}
@@ -130,6 +131,7 @@ import project/snapshot
 import project/stage
 import project/standing
 import project/state.{type State, type Ticket}
+import project/work
 import storage/project_ledger.{type Ledger}
 import telemetry/field
 import telemetry/log.{type Logger}
@@ -538,6 +540,9 @@ pub type Config {
     router_turn_ms: Int,
     /// What the project does with finished work.
     policy: Policy,
+    /// What becomes of a commit that no check can vouch for, from the
+    /// project's handover table (protocol-change/174).
+    unchecked: project_handover.Unchecked,
     /// Builds the daemon's side. It runs in the actor's own process, so what
     /// it starts is linked to the actor and ends with it.
     ports: fn() -> Ports,
@@ -7522,8 +7527,10 @@ fn start_check(
     Ok(found) ->
       case awaits_check(found, commit), host.config.policy.check {
         False, _ -> settle(host, row)
-        True, None ->
-          review(host, found, commit, model.NoCheckConfigured) |> settle(row)
+
+        // With no check there is nothing to wait for. The project's handover
+        // says whether the commit waits for a person or goes on without one.
+        True, None -> unchecked(host, found, commit) |> settle(row)
         True, Some(_) if row.attempts >= max_task_attempts ->
           review(
             host,
@@ -7972,6 +7979,21 @@ fn review(
   )
 }
 
+/// Rests a commit that no check can vouch for: with a person, or published as
+/// the project's handover says. A publish that `[project].publish` refuses still
+/// reaches `start_publish`, which tells a person that publishing is off.
+fn unchecked(host: Host, found: Ticket, commit: String) -> Host {
+  case host.config.unchecked {
+    project_handover.HoldUnchecked ->
+      review(host, found, commit, model.NoCheckConfigured)
+    project_handover.PublishUnchecked ->
+      committed_or_same(
+        host,
+        event.PublishedUnchecked(found.id, model.CommitId(commit)),
+      )
+  }
+}
+
 /// The facts a pull request is built from, if the ticket is publishable at
 /// this commit: open, mandate standing, and the commit is
 /// the one a pass or a person vouched for.
@@ -8001,11 +8023,16 @@ fn publish_facts(
     True, readiness.Published(by, vouched) ->
       case vouched == model.CommitId(commit) {
         True ->
-          Ok(project_publish.Facts(
-            ticket: ticket.id.value,
-            commit:,
-            verified: project_publish.Overridden(by: by.value),
-          ))
+          Ok(
+            project_publish.Facts(
+              ticket: ticket.id.value,
+              commit:,
+              verified: case by.value == work.no_person {
+                True -> project_publish.Unchecked
+                False -> project_publish.Overridden(by: by.value)
+              },
+            ),
+          )
         False -> Error(Nil)
       }
     True, readiness.InProgress

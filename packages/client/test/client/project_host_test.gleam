@@ -13,6 +13,7 @@ import client/daemon/project_host
 import client/daemon/project_start
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_handover
 import client/project_news
 import client/project_reactions
 import client/project_records
@@ -82,6 +83,7 @@ fn rig(name: String) -> Rig {
     )
   Rig(
     config: project_host.Config(
+      unchecked: project_handover.HoldUnchecked,
       project: "p1",
       workspace: "/work/repo",
       router_session: "router-1",
@@ -1235,6 +1237,50 @@ pub fn a_head_with_no_work_in_it_goes_to_a_person_and_runs_no_check_test() {
       assert string.contains(board_json(handle), "person/review")
     },
   )
+}
+
+// protocol-change/174: with no check, the project's handover says whether an
+// idle worker's commit waits for a person or goes out by itself.
+pub fn a_commit_with_no_check_is_published_when_the_handover_says_so_test() {
+  let rig = rig("unchecked")
+  let published = process.new_subject()
+  let ports =
+    project_host.Ports(
+      ..rig.config.ports(),
+      observe_head: fn(_) {
+        Ok(project_host.Taken(project_host.Observed("abc", ["src/a.go"])))
+      },
+      publish: fn(request: project_host.PublishRequest) {
+        process.send(published, request)
+        project_host.Opened("https://github.com/o/r/pull/1")
+      },
+    )
+  let config =
+    project_host.Config(
+      ..rig.config,
+      tick_ms: 50,
+      unchecked: project_handover.PublishUnchecked,
+      policy: project_host.Policy(
+        ..project_host.idle_policy,
+        publish: project_settings.PublishPullRequest,
+      ),
+      ports: fn() { ports },
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+  let assert Ok(Nil) =
+    project_host.report(
+      handle,
+      "session-" <> first_key("t-a"),
+      tools.WorkerReport(tools.Waiting, None),
+    )
+
+  let assert Ok(request) = process.receive(published, 5000)
+    as "the commit is handed over"
+  assert request.commit == "abc"
+  assert string.contains(request.body, "no person has read the change")
+  stop(handle)
 }
 
 pub fn the_assignment_after_a_rested_one_takes_the_same_session_test() {

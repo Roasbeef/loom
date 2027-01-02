@@ -973,9 +973,10 @@ calls the tool. No model can.
 | `workspace` | string | required | an absolute path, once in the file | The project's workspace, as `loom project show` prints it. |
 | `server` | string | required | an `[mcp.<name>]` of the file | The server that pushes and opens the pull request. |
 | `tool` | string | required | a name of at most 64 bytes | The tool, by the server's own name. |
+| `unchecked` | string | `hold` | `hold`, `publish` | What a project with no check does with a worker's commit. `publish` hands it to the server without a person, inferred work included (protocol-change/174). Use it only with a server that opens a draft in a private repository and runs none of it. |
 
-- When a ticket is published doesn't change: `publish` says whether the host does it after a passing
-  check, and a person can publish a ticket otherwise.
+- `publish` says whether the host publishes after a passing check, or, with `unchecked = "publish"`,
+  without one. A person can publish a ticket otherwise.
 - The tool gets `repository`, `key`, `base`, `tree`, `diff`, `title` and `summary`, and answers `number`
   and `url`. Protocol-change 170 says what each one means. A diff of more than 200,000 bytes isn't sent.
 - A server that can't be reached is tried again, as a failed push is. When it refuses, a person sees why.
