@@ -908,6 +908,42 @@ fn gleam_guidance(seams: Seams) -> String {
   }
 }
 
+/// What a model needs to write a program for these seams, without the pipeline's own
+/// terms: the language's rules and the modules with their public types. It is for a
+/// host that runs programs through a tool of its own, and `module_text` has the rest
+/// of a module.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // string.contains(codemode.writing(seams), "### cap/fs")
+/// ```
+///
+pub fn writing(seams: Seams) -> String {
+  list.map(offered(seams), fn(offer) {
+    seam_surface(offer, offer.allowed_imports)
+  })
+  |> string.join("\n")
+  |> string.append(gleam_guidance(seams) <> "\n\n", _)
+}
+
+/// The full text of one module that these seams admit, with its functions. An error
+/// names the modules there are.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // codemode.module_text(seams, "cap/fs")
+/// ```
+///
+pub fn module_text(seams: Seams, module: String) -> Result(String, String) {
+  let readable = readable_surfaces(seams)
+  list.key_find(readable, module)
+  |> result.map_error(fn(_missing) {
+    "there is no module `" <> module <> "`. There are:\n" <> cap_index(readable)
+  })
+}
+
 // State the combined surface only when one installed offer actually admits
 // both halves. Explicit effect-only hosts must never promise child custody.
 /// Generates description guidance about combining workspace and orchestration capabilities.

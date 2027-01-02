@@ -12,6 +12,7 @@ import client/daemon/project_book
 import client/daemon/project_host
 import client/daemon/project_places
 import client/internal/ffi_os
+import client/project_handover
 import core/json.{type JsonValue}
 import gleam/erlang/process
 import gleam/int
@@ -111,6 +112,7 @@ fn reach(store: catalogue.Catalogue) -> project_places.Reach {
 fn config(project: catalogue.Project) -> project_host.Config {
   let ports = project_ports.inert()
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: project.id,
     workspace: project.workspace,
     router_session: project.router_session,

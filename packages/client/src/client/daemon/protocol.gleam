@@ -379,7 +379,7 @@ pub type Command {
   /// A person's request that a stored trigger be evaluated afresh. Owner-only.
   RequeueTrigger(project: String, trigger: String)
 
-  /// A person's mode for one configured rule: `off`, `observe` or `auto`.
+  /// A person's mode for one configured rule: `off`, `observe`, `auto` or `limited`.
   /// `auto` is refused until a rule has a passing verdict. Owner-only.
   SetProjectMode(project: String, rule: String, mode: String)
 

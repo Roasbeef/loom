@@ -62,6 +62,7 @@ import client/notes
 import client/peer_mail
 import client/project_conversation
 import client/project_github
+import client/project_handover
 import client/project_jev_judge
 import client/project_judge
 import client/project_lookup.{type Form, type Known}
@@ -70,6 +71,7 @@ import client/project_notebook
 import client/project_overrides.{type Change, type View}
 import client/project_place.{type Place}
 import client/project_poller
+import client/project_program
 import client/project_publish
 import client/project_reactions
 import client/project_records.{
@@ -84,8 +86,8 @@ import client/project_repo
 import client/project_retention
 import client/project_routines.{type Routine}
 import client/project_settings.{
-  type Agent, type Router, JevRouter, ModelRouter, PublishOff,
-  PublishPullRequest,
+  type Agent, type LocalWork, type Router, JevRouter, LocalWorkAllowed,
+  LocalWorkRefused, ModelRouter, PublishOff, PublishPullRequest,
 }
 import client/project_sources.{type Sources}
 import client/project_starts
@@ -129,6 +131,7 @@ import project/snapshot
 import project/stage
 import project/standing
 import project/state.{type State, type Ticket}
+import project/work
 import storage/project_ledger.{type Ledger}
 import telemetry/field
 import telemetry/log.{type Logger}
@@ -169,6 +172,9 @@ pub type Ports {
     rest_routine: fn(String) -> Nil,
     /// Stops a resident session, leaving it saved.
     stop_session: fn(String) -> Result(Nil, String),
+    /// What the tokens a session has used since it was made count toward an
+    /// allowance (`gate.charged`), by all of its agents together, read from its file whether or not it runs.
+    used_by: fn(String) -> Result(Int, String),
     /// Removes the worktree of an assignment whose ticket has ended, or keeps
     /// it because it holds commits its base lacks.
     release_worktree: fn(ReleaseRequest) -> Result(Released, String),
@@ -407,6 +413,8 @@ pub type Policy {
     agents: List(Agent),
     /// The most reminders the project has waiting.
     max_reminders: Int,
+    /// Whether this machine runs project work. The daemon's file decides it.
+    local_work: LocalWork,
   )
 }
 
@@ -428,6 +436,7 @@ pub const idle_policy =
     jev_model: jevelin.latest,
     agents: [],
     max_reminders: 50,
+    local_work: LocalWorkAllowed,
   )
 
 /// Where a tree is cut from. It follows the commands in force when the request
@@ -482,6 +491,8 @@ pub type RoutineRun {
     now_ms: Int,
     /// When the run before it began, or none for the first.
     last_ms: Option(Int),
+    /// Where it runs. A routine that has run on another machine already stays there.
+    place: Place,
   )
 }
 
@@ -529,6 +540,9 @@ pub type Config {
     router_turn_ms: Int,
     /// What the project does with finished work.
     policy: Policy,
+    /// What becomes of a commit that no check can vouch for, from the
+    /// project's handover table (protocol-change/174).
+    unchecked: project_handover.Unchecked,
     /// Builds the daemon's side. It runs in the actor's own process, so what
     /// it starts is linked to the actor and ends with it.
     ports: fn() -> Ports,
@@ -751,7 +765,21 @@ pub opaque type Message {
   RoutineLaunched(id: String, run: Int, answer: Result(String, String))
 
   /// A run's program came to its end. It comes from the routine's session.
-  RoutineFinished(id: String, run: Int, outcome: project_routines.Outcome)
+  /// A routine is judged by its outcome, and the router's own program is answered
+  /// with what it showed.
+  RoutineFinished(
+    id: String,
+    run: Int,
+    outcome: project_routines.Outcome,
+    shown: tools.ProgramEnd,
+  )
+
+  /// The router runs a program of its own and waits for its end
+  /// (protocol-change/173).
+  RunProgram(
+    wanted: tools.ProgramWanted,
+    reply: Subject(Result(tools.ProgramEnd, tools.Refusal)),
+  )
 
   /// The turn that ran a routine is over, so its session may close.
   RoutineRested(id: String)
@@ -954,6 +982,19 @@ pub opaque type Message {
   Tick
 }
 
+/// What the host remembers of the tickets that have an allowance. It is memory only:
+/// what they used is in their sessions' files, and a restart begins their time anew.
+type Weighed {
+  Weighed(
+    /// When they were last weighed.
+    at_ms: Int,
+    /// How long each ticket's workers were at work, in milliseconds.
+    ran: Dict(String, Int),
+    /// The tickets that were stopped.
+    spent: Set(String),
+  )
+}
+
 type Host {
   Host(
     config: Config,
@@ -966,6 +1007,9 @@ type Host {
     questions: Dict(#(String, Int), String),
     replies: List(#(String, String, String)),
     offered_at_ms: Int,
+    /// The owner's instructions as they stood when the router's session was last
+    /// opened for them. A batch under other words opens it again (`current_router`).
+    routed_under: String,
     /// Whose messages the router's present run has read, and when the last of
     /// them reached it. A turn settles with its batch and the run goes on, so
     /// this outlives the turn: what a stranger wrote is still in front of the
@@ -984,6 +1028,8 @@ type Host {
     /// sessions that are not on this one. It is filled as sessions are bound and
     /// reopened, and is read from their registrations.
     places: Dict(String, Place),
+    /// What the work nobody asked for has run up, for `weigh_when_due`.
+    weighed: Weighed,
     watcher: project_watcher.Watcher,
     replying: Dict(String, Int),
     arrivals: Dict(String, Int),
@@ -1029,6 +1075,9 @@ type Host {
     /// starts a run, because the stop would end it. Memory only: a stop belongs to
     /// a task that ends with the actor.
     routines_resting: Dict(String, Int),
+    /// The one place a program of the router's runs in. Memory only, since a
+    /// restart ends the tool call that waits.
+    program: project_program.Desk,
     /// The emoji on the project's messages, folded from `Reacted` records
     /// (protocol-change/152).
     reactions: project_reactions.Reactions,
@@ -1797,10 +1846,12 @@ fn rebuilt(
   let config =
     Config(..config, policy: Policy(..config.policy, sources: sources))
 
+  // The router's session opens beside this start, on the instructions of now.
+  let ports = config.ports()
   let fresh =
     Host(
       config:,
-      ports: config.ports(),
+      ports:,
       ledger:,
       inbox:,
       engine: state.start(state.Config(
@@ -1817,6 +1868,9 @@ fn rebuilt(
       replies: [],
       kept_here: set.new(),
       offered_at_ms: 0,
+      routed_under: ports.about()
+        |> result.map(fn(about) { about.instructions })
+        |> result.unwrap(""),
       heard: #(asking.OwnerOnly, 0),
       looked: 0,
       known: [],
@@ -1824,6 +1878,7 @@ fn rebuilt(
       kept_trees: dict.new(),
       landed: dict.new(),
       places: dict.new(),
+      weighed: Weighed(0, dict.new(), set.new()),
       watcher: project_watcher.new(),
       replying: dict.new(),
       arrivals: dict.new(),
@@ -1860,6 +1915,7 @@ fn rebuilt(
       routines: [],
       routine_sessions: dict.new(),
       routines_resting: dict.new(),
+      program: project_program.Free,
       reactions: project_reactions.empty(),
       revision: 0,
       building: None,
@@ -2339,13 +2395,29 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     }
     RoutineLaunched(id, run, answer) ->
       actor.continue(routine_launched(host, id, run, answer))
-    RoutineFinished(id, run, outcome) ->
-      actor.continue(routine_ended(host, id, run, outcome))
-    RoutineRested(id) -> actor.continue(routine_rested(host, id))
-    RoutineStopped(id) ->
-      actor.continue(
-        Host(..host, routines_resting: dict.delete(host.routines_resting, id)),
-      )
+    RoutineFinished(id, run, outcome, shown) ->
+      actor.continue(case id == project_program.id {
+        True -> program_ended(host, run, Ok(shown))
+        False -> routine_ended(host, id, run, outcome)
+      })
+    RoutineRested(id) ->
+      actor.continue(case id == project_program.id {
+        True -> program_rested(host)
+        False -> routine_rested(host, id)
+      })
+    RoutineStopped(id) -> {
+      let next =
+        Host(..host, routines_resting: dict.delete(host.routines_resting, id))
+      actor.continue(case id == project_program.id {
+        True -> program_closed(next)
+        False -> next
+      })
+    }
+    RunProgram(wanted, reply) ->
+      actor.continue(run_program_now(
+        host,
+        project_program.Asked(wanted:, reply:),
+      ))
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -2492,9 +2564,139 @@ fn tick(host: Host) -> Host {
   |> tell_endings(now)
   |> tell_routine(now)
   |> give_up_silent(now)
+  |> weigh_when_due(now)
   |> run_routines(now)
+  |> mind_program(now)
   |> perform_due
   |> compare_when_due(now)
+}
+
+/// How long after one weighing the next is due. A worker can go past its allowance
+/// by what its agents use in this time and the request that each is in.
+const weigh_every_ms = 10_000
+
+/// Stops the workers that have used up what work nobody asked for may use
+/// (`gate.allowance`). The engine hears that the worker failed and why, so the ticket
+/// waits for a person, and then the session is stopped. `start_worker` and
+/// `deliver_to_worker` ask the same question, so neither a retry nor the router
+/// brings such a ticket back.
+///
+/// A ticket at rest is weighed as well, because a worker can go on after the report
+/// that put it there.
+fn weigh_when_due(host: Host, now: Int) -> Host {
+  let passed = now - host.weighed.at_ms
+
+  // The first weighing after a start has no earlier one to count from, and a machine
+  // that slept did no work meanwhile.
+  let counted = case host.weighed.at_ms {
+    0 -> 0
+    _ -> int.clamp(passed, min: 0, max: 2 * weigh_every_ms)
+  }
+
+  // Only open tickets that had a worker and were not stopped are worth a read. A
+  // clock that was set back makes one due.
+  case passed >= 0 && passed < weigh_every_ms {
+    True -> host
+    False ->
+      state.tickets_oldest_first(host.engine)
+      |> list.filter(fn(ticket) {
+        ticket.outcome == None
+        && ticket.assignments != []
+        && !set.contains(host.weighed.spent, ticket.id.value)
+        && state.has_allowance(host.engine, ticket)
+      })
+      |> list.fold(
+        Host(..host, weighed: Weighed(..host.weighed, at_ms: now)),
+        fn(acc, ticket) { weigh(acc, ticket, counted) },
+      )
+  }
+}
+
+/// Adds the time that passed to a ticket whose worker is at work, and stops it if
+/// that or its tokens are spent.
+fn weigh(host: Host, ticket: Ticket, passed: Int) -> Host {
+  let active = state.active_assignment(ticket)
+  let before = dict.get(host.weighed.ran, ticket.id.value) |> result.unwrap(0)
+
+  // Waiting for a person is not work and costs no time.
+  let ran = case active {
+    Some(_) -> before + passed
+    None -> before
+  }
+
+  let host =
+    Host(
+      ..host,
+      weighed: Weighed(
+        ..host.weighed,
+        ran: dict.insert(host.weighed.ran, ticket.id.value, ran),
+      ),
+    )
+
+  // A spent allowance ends the work here, and is remembered so that it ends once.
+  case allowance_left(host, ticket) {
+    Ok(Nil) -> host
+    Error(why) -> {
+      log.warn(host.ports.logger, "project.allowance_spent", [
+        field.ident(key: "ticket", value: ticket.id.value),
+        field.text(key: "reason", value: why),
+      ])
+
+      // The engine is told first, so that the end of the session is not taken for a
+      // crash. A ticket at rest has no worker to fail.
+      let told = case active {
+        Some(assignment) ->
+          committed_or_same(
+            host,
+            event.WorkerFailed(ticket.id, assignment.seq, why),
+          )
+        None -> host
+      }
+
+      // A ticket with a session that did not stop is weighed again, and that is what
+      // tries the stop again.
+      case list.try_each(sessions_of(ticket), host.ports.stop_session) {
+        Error(_) -> told
+        Ok(Nil) ->
+          Host(
+            ..told,
+            weighed: Weighed(
+              ..told.weighed,
+              spent: set.insert(told.weighed.spent, ticket.id.value),
+            ),
+          )
+      }
+    }
+  }
+}
+
+/// Whether a ticket's workers may go on. Work that somebody asked for always may.
+/// What can't be read counts as spent, because the bound would be gone otherwise.
+fn allowance_left(host: Host, ticket: Ticket) -> Result(Nil, String) {
+  use <- bool.guard(
+    when: !state.has_allowance(host.engine, ticket),
+    return: Ok(Nil),
+  )
+  use used <- result.try(
+    list.try_map(sessions_of(ticket), host.ports.used_by)
+    |> result.map_error(fn(why) {
+      "what the work used can't be read, so it was stopped: " <> why
+    }),
+  )
+
+  gate.allowance(
+    tokens: int.sum(used),
+    ran_ms: dict.get(host.weighed.ran, ticket.id.value) |> result.unwrap(0),
+  )
+}
+
+/// Every session a ticket has had, once each.
+fn sessions_of(ticket: Ticket) -> List(String) {
+  list.filter_map(ticket.assignments, fn(assignment) {
+    option.to_result(assignment.session, Nil)
+    |> result.map(fn(session) { session.value })
+  })
+  |> list.unique
 }
 
 /// Wakes the router when a ticket came to rest and the engine allows a wake
@@ -2502,10 +2704,16 @@ fn tick(host: Host) -> Host {
 /// that rest at about the same time share one. A ticket whose head the host has
 /// still to read, or whose check or publish is under way, only looks at rest.
 fn wake_when_due(host: Host, now: Int) -> Host {
+  // A run can outlive its turn, and what it read is still in front of it. The wake
+  // opens messages to one answer each, which must not be that run's to give. A run
+  // whose end never came holds the news no longer than a turn may last.
+  let quiet =
+    host.heard.1 == 0 || now - host.heard.1 > host.config.router_turn_ms
+
   // Most ticks find nothing, and the outbox is read only when one does.
-  case news.due(host.engine, now, []) {
-    [] -> host
-    [_, ..] ->
+  case news.due(host.engine, now, []), quiet {
+    [], _ | _, False -> host
+    [_, ..], True ->
       case news.due(host.engine, now, unsettled(host)) {
         [] -> host
 
@@ -2563,7 +2771,7 @@ fn send_reminder(
         id,
         text,
         peer_mail.MayWake,
-        fn(_) { next },
+        woken(next, _, now),
       )
     }
   }
@@ -2615,7 +2823,7 @@ fn send_endings(
         id,
         text,
         peer_mail.MayWake,
-        fn(_) { next },
+        woken(next, _, now),
       )
     }
   }
@@ -2671,6 +2879,15 @@ fn hearing(host: Host, batch: List(model.TriggerId), at_ms: Int) -> Host {
   }
 
   Host(..host, heard: #(company, at_ms))
+}
+
+/// Counts a run that the host's own words started, such as a reminder's. They bring
+/// nobody's company into it, and the stamp says that a run is going.
+fn woken(host: Host, told: Admitted, at_ms: Int) -> Host {
+  case told {
+    Admitted -> Host(..host, heard: #(host.heard.0, at_ms))
+    NotYet(_) -> host
+  }
 }
 
 /// A session is no longer running. If it is the session of an assignment that
@@ -3087,6 +3304,7 @@ fn keep_record(host: Host, written: Record) -> Host {
         ),
       )
     project_records.NoteKept(..)
+    | project_records.NoteHeard(..)
     | project_records.NoteDropped(..)
     | project_records.SettingProposed(..)
     | project_records.ProposalSettled(..)
@@ -3169,11 +3387,19 @@ fn hold_setting(
 /// scheduled and nothing records the number they were scheduled under.
 fn in_force(host: Host) -> Host {
   let values = project_overrides.effective(host.file_values, host.held)
+
+  // A project may hold a command from before the daemon's file refused local
+  // work. It stays in the ledger and is not run.
+  let #(check, setup) = case host.config.policy.local_work {
+    LocalWorkAllowed -> #(values.check, values.setup)
+    LocalWorkRefused -> #(None, None)
+  }
+
   let policy =
     Policy(
       ..host.config.policy,
-      check: values.check,
-      setup: values.setup,
+      check:,
+      setup:,
       publish: values.publish,
       protected_paths: values.protected_paths,
       replies: values.replies,
@@ -3227,9 +3453,14 @@ fn change_settings_now(
 ) -> #(Host, Result(View, SettingsFailure)) {
   let moving = list.filter(changes, fn(change) { moves(host, change) })
 
-  // The revision is checked first, then the publish rule, and then the
-  // changes are written one record each.
-  case revision == host.revision, publish_refusal(host, moving, publishing_to) {
+  // The revision is checked first, then the rules, and then the changes are
+  // written one record each.
+  let refusal =
+    local_refusal(host, moving)
+    |> option.lazy_or(fn() { publish_refusal(host, moving, publishing_to) })
+
+  // A stale write is told so before its values are judged.
+  case revision == host.revision, refusal {
     False, _ -> #(host, Error(StaleSettings))
     True, Some(words) -> #(host, Error(RefusedSettings(words)))
     True, None -> {
@@ -3293,6 +3524,26 @@ fn moves(host: Host, change: Change) -> Bool {
       project_overrides.with(host.held, override) != host.held
     project_overrides.Release(key) ->
       project_overrides.without(host.held, key) != host.held
+  }
+}
+
+/// The sentence that refuses a value which would run project work on a machine
+/// that runs none, or nothing. Giving such a value back is always allowed.
+fn local_refusal(host: Host, changes: List(Change)) -> Option(String) {
+  let runs_here = fn(change) {
+    case change {
+      project_overrides.Hold(project_overrides.CheckIs(..))
+      | project_overrides.Hold(project_overrides.SetupIs(..))
+      | project_overrides.Hold(project_overrides.PlaceIs(project_place.Here)) ->
+        True
+      project_overrides.Hold(_) | project_overrides.Release(_) -> False
+    }
+  }
+
+  // The daemon's file outranks every project, whoever asks.
+  case host.config.policy.local_work, list.any(changes, runs_here) {
+    LocalWorkRefused, True -> Some(project_settings.no_local_work)
+    LocalWorkRefused, False | LocalWorkAllowed, _ -> None
   }
 }
 
@@ -3631,8 +3882,9 @@ fn outcome_now(
 }
 
 /// Starts a thread or a hand-off for the router. The run must be the owner's or the
-/// router's own (`asking.may_begin`), the relay's table must allow it, and whoever
-/// it is for must be on that table's lists.
+/// router's own (`asking.may_begin`) unless the relay's table is `open`
+/// (`project_starts.open_to_others`), the table must allow it, and whoever it is for
+/// must be on that table's lists.
 ///
 /// The words are one line of the ledger and their ruling another. Where the table
 /// lets them go unread both are one append, as with a reply.
@@ -3645,24 +3897,12 @@ fn start_now(
   let id = project_starts.id_at(now, line)
 
   let outcome = {
-    // Another person's words may still be in front of the router.
-    use Nil <- result.try(case asking.may_begin(host.engine, host.heard.0) {
-      True -> Ok(Nil)
-      False ->
-        Error(tools.NotPermitted(
-          "you have read a message from somebody other than the owner in this "
-          <> "run, and only the owner or you yourself may start something. Ask "
-          <> "the owner with `say` if it is worth it",
-        ))
-    })
-
     use relay <- result.try(
       list.find(host.config.policy.sources.relays, fn(relay) {
         relay.name == opening.source
       })
       |> result.replace_error(tools.NotFound("there is no such source")),
     )
-    use about <- result.try(led_from(host, relay, opening.about))
 
     // Each form the tool has is one kind of the list.
     let kind = case opening.opens {
@@ -3676,6 +3916,17 @@ fn start_now(
           }),
         )
     }
+
+    // Another person's words may still be in front of the router. The owner's table
+    // can say that it may start something all the same.
+    use Nil <- result.try(case asking.may_begin(host.engine, host.heard.0) {
+      True -> Ok(Nil)
+      False ->
+        project_starts.open_to_others(host.outbox.started, relay, kind, now)
+        |> result.map_error(tools.NotPermitted)
+    })
+
+    use about <- result.try(led_from(host, relay, opening.about))
 
     let title = string.trim(opening.title)
     use Nil <- result.try(
@@ -3725,7 +3976,7 @@ fn write_start(
 
   // `startable` has refused a relay that allows nothing.
   case relay.starts {
-    project_sources.StartsGo ->
+    project_sources.StartsGo | project_sources.StartsOpen ->
       write_pair(
         host,
         keep_line(host, written, line, now) |> keep_line(ruled, line + 1, now),
@@ -3940,6 +4191,7 @@ fn act_now(
   let outcome = case act {
     tools.OpenTicket(post:, title:, brief:, agent:, runs:) -> {
       use Nil <- result.try(known_agent(host, agent))
+      use Nil <- result.try(may_run(host, runs))
       let does = event.RouterOpened(post, note, title, agent)
       use next <- result.try(noted(host, id, brief, Some(post), does))
       let ticket = model.ticket_for(id)
@@ -4068,8 +4320,8 @@ fn note_now(
   }
 
   let outcome = {
-    use _stored <- result.try(
-      direct.cited(host.engine, post)
+    use whose <- result.try(
+      note_rests_on(host, post)
       |> result.map_error(fn(refusal) {
         tools.NotPermitted(refusal_text(refusal))
       }),
@@ -4077,10 +4329,9 @@ fn note_now(
 
     // The line number never comes twice, so it makes the note's id.
     use #(id, written) <- result.try(case act {
-      tools.KeepNote(text:, ..) -> kept_note(host, post, text)
+      tools.KeepNote(text:, ..) -> kept_note(host, post, text, whose)
       tools.DropNote(note:, ..) ->
-        known_note(host, note)
-        |> result.map_error(tools.NotFound)
+        droppable(host, note, whose)
         |> result.map(fn(_) {
           #(note, project_records.NoteDropped(id: note, by: "router"))
         })
@@ -4097,6 +4348,66 @@ fn note_now(
     Error(refusal) -> #(host, Error(refusal))
   }
 }
+
+/// Whose words a note would rest on: a post of the owner's, or else a message
+/// of a listed sender that a relay brought and the router has been shown. A
+/// comment on GitHub is no ground for either.
+fn note_rests_on(
+  host: Host,
+  post: model.TriggerId,
+) -> Result(project_notebook.From, Refusal) {
+  // The owner's post is tried first, and its refusal is the one reported when
+  // nothing else fits.
+  case direct.cited(host.engine, post) {
+    Ok(_) -> Ok(project_notebook.FromOwner)
+    Error(refusal) -> {
+      let relayed = fn(stored: state.TriggerRecord) {
+        list.any(host.config.policy.sources.relays, fn(relay) {
+          relay.name == stored.trigger.source.value
+        })
+      }
+
+      // A message the router was shown, and only if a relay brought it.
+      case asking.heard_from(host.engine, post) {
+        Ok(stored) ->
+          // A GitHub comment has the same senders and is ground for nothing.
+          case relayed(stored) {
+            True ->
+              Ok(project_notebook.FromOther(sender: stored.trigger.actor.value))
+            False -> Error(refusal)
+          }
+        Error(_) -> Error(refusal)
+      }
+    }
+  }
+}
+
+/// Whether a note may be dropped on the strength of this message. Only the owner's
+/// own word takes the owner's note away, or a teammate could talk the router out
+/// of what the owner told it.
+fn droppable(
+  host: Host,
+  id: String,
+  whose: project_notebook.From,
+) -> Result(Nil, tools.Refusal) {
+  use note <- result.try(
+    list.find(host.notebook.notes, fn(note) { note.id == id })
+    |> result.replace_error(tools.NotFound(no_such_note)),
+  )
+
+  // Only one pairing is refused: another's word against the owner's note.
+  case whose, note.from {
+    project_notebook.FromOwner, _
+    | project_notebook.FromOther(_), project_notebook.FromOther(_)
+    -> Ok(Nil)
+    project_notebook.FromOther(_), project_notebook.FromOwner ->
+      Error(tools.NotPermitted(
+        "that note rests on the owner's word, and only a post of theirs drops it",
+      ))
+  }
+}
+
+const no_such_note = "the project has no such note"
 
 /// Sets or drops a reminder for the router. No post is needed, unlike a note: the
 /// router reminding itself changes nothing anyone else reads. It is refused while
@@ -4322,6 +4633,7 @@ fn propose_routine(
 ) -> Result(#(Host, String), String) {
   use program <- result.try(project_routines.drafted(host.routines, by, draft))
   use Nil <- result.try(routine_script.readable(program.source))
+  use Nil <- result.try(routine_fits(host, program))
 
   // The line number never comes twice, so it makes the routine's id.
   let id = "c-" <> int.to_string(host.last_seq + 1)
@@ -4352,11 +4664,50 @@ fn make_routine(
 /// may run, so no session of it is ever built without one.
 fn approve_routine(host: Host, id: String, by: String) -> Result(Host, String) {
   use found <- result.try(known_routine(host, id))
+  use Nil <- result.try(routine_fits(host, found.program))
   host.ports.remember_routine(id, found.program)
   record(
     host,
     project_records.RoutineApproved(id:, by:, at_ms: host.ports.now_ms()),
   )
+}
+
+/// Where the project's routines run: on this machine, unless the owner's file says
+/// that it runs no project work. Then they go where the workers go
+/// (protocol-change/172).
+fn routine_place(host: Host) -> Place {
+  case host.config.policy.local_work {
+    LocalWorkAllowed -> project_place.Here
+    LocalWorkRefused -> host.config.policy.place
+  }
+}
+
+/// Whether a program could run where this project's routines run. It is asked when
+/// one is proposed and when it is approved, so that nobody approves a schedule of
+/// failures.
+///
+/// A machine elsewhere is told to give a session its whole network or none
+/// (protocol-change/148). It can't be told which hosts were approved, so a routine
+/// there gets none.
+fn routine_fits(
+  host: Host,
+  program: project_routines.Program,
+) -> Result(Nil, String) {
+  case host.config.policy.local_work, routine_place(host), program.hosts {
+    LocalWorkAllowed, _, _ -> Ok(Nil)
+    LocalWorkRefused, project_place.Here, _ ->
+      Error(
+        project_settings.no_local_work
+        <> ", and the project names no other machine for it; set `workers_on` first",
+      )
+    LocalWorkRefused, _, [] -> Ok(Nil)
+    LocalWorkRefused, place, [_, ..] ->
+      Error(
+        "this project's routines run on `"
+        <> project_place.word(place)
+        <> "`, where they have no network, so a routine may name no hosts",
+      )
+  }
 }
 
 fn known_routine(host: Host, id: String) -> Result(Routine, String) {
@@ -4457,6 +4808,7 @@ fn run_routine(host: Host, routine: Routine, now: Int) -> Host {
           run:,
           now_ms: now,
           last_ms:,
+          place: routine_place(host),
         )
       let inbox = host.inbox
       let start = host.ports.run_routine
@@ -4505,6 +4857,13 @@ fn routine_launched(
       Host(
         ..host,
         routine_sessions: dict.insert(host.routine_sessions, session, #(id, run)),
+        program: project_program.opened(host.program, run),
+      )
+    Error(reason) if id == project_program.id ->
+      program_ended(
+        host,
+        run,
+        Error(tools.Unavailable("the program did not start: " <> reason)),
       )
     Error(reason) -> {
       log.warn(host.ports.logger, "project.routine_not_started", [
@@ -4586,6 +4945,12 @@ fn rest_routine(host: Host, id: String) -> Host {
 fn close_running_routines(host: Host) -> Nil {
   list.filter(host.routines, project_routines.is_going)
   |> list.each(fn(routine) { host.ports.rest_routine(routine.id) })
+
+  // The router's program has no line in the ledger to be found by.
+  case host.program {
+    project_program.Free -> Nil
+    project_program.Busy(..) -> host.ports.rest_routine(project_program.id)
+  }
 }
 
 /// Gives up the run whose session ended under it. The end of a session the host
@@ -4595,17 +4960,165 @@ fn routine_session_lost(host: Host, session: String, why: String) -> Host {
   case dict.get(host.routine_sessions, session) {
     // A session that is no routine's ends nothing.
     Error(Nil) -> host
-    Ok(#(id, run)) ->
-      routine_ended(
+    Ok(#(id, run)) -> {
+      let next =
         Host(
           ..host,
           routine_sessions: dict.delete(host.routine_sessions, session),
-        ),
-        id,
-        run,
-        project_routines.Lost("the routine's session ended: " <> why),
-      )
+        )
+
+      // The router's program is not in the ledger, so its caller is told.
+      case id == project_program.id {
+        True ->
+          program_ended(
+            next,
+            run,
+            Error(tools.Unavailable("the program's session ended: " <> why)),
+          )
+        False ->
+          routine_ended(
+            next,
+            id,
+            run,
+            project_routines.Lost("the routine's session ended: " <> why),
+          )
+      }
+    }
   }
+}
+
+// --- the router's own programs ------------------------------------------------
+
+/// Takes a program of the router's, or answers at once why it can't run.
+///
+/// The run counts as one that has read somebody else's words from here on, as one
+/// that made a lookup does. What a program reports can be what a stranger wrote,
+/// this time or in a file that an earlier program left.
+fn run_program_now(host: Host, asked: project_program.Asked) -> Host {
+  let program = project_program.program(asked.wanted)
+  let seated = {
+    use Nil <- result.try(routine_fits(host, program))
+    use Nil <- result.try(routine_script.readable(program.source))
+
+    // One at a time, because they share a directory and a session.
+    case project_program.asked(host.program, asked) {
+      project_program.Start -> Ok(start_program(host, asked))
+      project_program.Kept(desk:) -> Ok(Host(..host, program: desk))
+      project_program.Refused(reason:) -> Error(reason)
+    }
+  }
+
+  // A refusal says nothing that the router had not written itself.
+  case seated {
+    Ok(next) -> Host(..next, heard: #(asking.OthersToo, host.ports.now_ms()))
+    Error(reason) -> {
+      process.send(asked.reply, Error(tools.NotPermitted(reason)))
+      host
+    }
+  }
+}
+
+/// Starts a program as a run of a routine that the ledger does not have. The time
+/// is its number, because the runs of one session need numbers that never repeat
+/// and a restart forgets a count.
+///
+/// The session is stopped before it is opened. It is closed already, unless this
+/// actor came back after a crash that the session outlived, and then it would run
+/// the program it was built with.
+fn start_program(host: Host, asked: project_program.Asked) -> Host {
+  let id = project_program.id
+  let now = host.ports.now_ms()
+  let program = project_program.program(asked.wanted)
+  host.ports.remember_routine(id, program)
+  let request =
+    RoutineRun(
+      routine: id,
+      name: program.name,
+      run: now,
+      now_ms: now,
+      last_ms: None,
+      place: routine_place(host),
+    )
+
+  // The task holds the three closures and not the host.
+  let inbox = host.inbox
+  let start = host.ports.run_routine
+  let rest = host.ports.rest_routine
+  aside(routine_launch_ms, fn() {
+    rest(id)
+    process.send(inbox, RoutineLaunched(id, now, start(request)))
+  })
+
+  let stage = project_program.Opening(run: now, asked:, since_ms: now)
+  Host(..host, program: project_program.Busy(stage:, next: None))
+}
+
+/// Answers the router with how its program ended. Only the run that goes counts. A
+/// run with no end of its own has no turn to wait for either, so its session is
+/// stopped here.
+fn program_ended(
+  host: Host,
+  run: Int,
+  end: Result(tools.ProgramEnd, tools.Refusal),
+) -> Host {
+  // An end that nobody waits for is another run's, or a second one.
+  case project_program.ended(host.program, run, host.ports.now_ms()) {
+    Error(Nil) -> host
+    Ok(#(desk, asked)) -> {
+      process.send(asked.reply, end)
+      let told = Host(..host, program: desk)
+
+      // A program that ran has a turn that ends, and its end closes the session.
+      case end {
+        Ok(_) -> told
+        Error(_) -> program_rested(told)
+      }
+    }
+  }
+}
+
+/// Stops the session once its turn is over, unless a program runs in it.
+fn program_rested(host: Host) -> Host {
+  case project_program.rested(host.program, host.ports.now_ms()) {
+    Error(Nil) -> host
+    Ok(desk) -> rest_routine(Host(..host, program: desk), project_program.id)
+  }
+}
+
+/// Starts the program that waited for the session of the one before to close.
+fn program_closed(host: Host) -> Host {
+  let #(desk, next) = project_program.closed(host.program)
+  let freed = Host(..host, program: desk)
+
+  // A turn of the router's may have asked while the session was closing.
+  case next {
+    None -> freed
+    Some(asked) -> start_program(freed, asked)
+  }
+}
+
+/// Gives up a program that is late or that nobody waits for, and stops a session
+/// that did not end by itself.
+fn mind_program(host: Host, now: Int) -> Host {
+  case project_program.due(host.program, now, is_waiting) {
+    project_program.NotYet -> host
+    project_program.GiveUp(run:) ->
+      program_ended(
+        host,
+        run,
+        Ok(tools.Broke("the program gave no result in time")),
+      )
+      |> program_rested
+    project_program.StopSession -> program_rested(host)
+  }
+}
+
+/// Whether the tool call that asked is still there. Stopping the router's turn ends
+/// the process that waits.
+fn is_waiting(asked: project_program.Asked) -> Bool {
+  process.subject_owner(asked.reply)
+  |> result.map(process.is_alive)
+  |> result.unwrap(False)
 }
 
 /// Gives up the runs that never reported. One that began before this life of the
@@ -4694,32 +5207,50 @@ fn routine_brief(routine: Routine) -> JsonValue {
   ])
 }
 
-/// The record of a new note, with the owner's words beside the router's.
+/// The record of a new note, with the words it rests on beside the router's.
 fn kept_note(
   host: Host,
   post: model.TriggerId,
   text: String,
+  whose: project_notebook.From,
 ) -> Result(#(String, Record), tools.Refusal) {
-  use Nil <- result.map(
-    project_notebook.keepable(host.notebook)
-    |> result.map_error(tools.NotPermitted),
-  )
+  // A note of what others said takes the place of the oldest of its kind when
+  // they are full, so only the owner's can be refused.
+  use Nil <- result.map(case whose {
+    project_notebook.FromOwner ->
+      project_notebook.keepable(host.notebook)
+      |> result.map_error(tools.NotPermitted)
+    project_notebook.FromOther(_) -> Ok(Nil)
+  })
 
   // A post whose text the ledger no longer holds leaves the words empty.
-  let said =
+  let words =
     dict.get(host.texts, post.value)
     |> result.map(fn(found) { found.body })
     |> result.unwrap("")
-    |> string.slice(0, project_notebook.max_said)
   let id = "m-" <> int.to_string(host.last_seq + 1)
   let at_ms = host.ports.now_ms()
-  #(id, project_records.NoteKept(id:, text:, post: post.value, said:, at_ms:))
+
+  // The two kinds are two records, and cut the words to their own bounds.
+  let record = case whose {
+    project_notebook.FromOwner -> {
+      let said = string.slice(words, 0, project_notebook.max_said)
+      project_records.NoteKept(id:, text:, post: post.value, said:, at_ms:)
+    }
+    project_notebook.FromOther(sender:) -> {
+      let said = string.slice(words, 0, project_notebook.max_heard_said)
+      let post = post.value
+      project_records.NoteHeard(id:, text:, post:, from: sender, said:, at_ms:)
+    }
+  }
+
+  #(id, record)
 }
 
 fn known_note(host: Host, id: String) -> Result(Nil, String) {
   case list.any(host.notebook.notes, fn(note) { note.id == id }) {
     True -> Ok(Nil)
-    False -> Error("the project has no such note")
+    False -> Error(no_such_note)
   }
 }
 
@@ -4945,12 +5476,22 @@ fn reminder_json(reminder: project_notebook.Reminder, now: Int) -> JsonValue {
 
 /// A note as the board and the router's own reading carry it.
 fn note_json(note: project_notebook.Note) -> JsonValue {
+  // The owner's words and another's never go under the same name, or a reader
+  // could take one for the other.
+  let rests_on = case note.from {
+    project_notebook.FromOwner -> [#("owner_said", json.String(note.said))]
+    project_notebook.FromOther(sender:) -> [
+      #("from", json.String(sender)),
+      #("they_said", json.String(note.said)),
+    ]
+  }
+
   json.Object([
     #("id", json.String(note.id)),
     #("text", json.String(note.text)),
     #("post", json.String(note.post)),
-    #("owner_said", json.String(note.said)),
     #("at_ms", json.Int(note.at_ms)),
+    ..rests_on
   ])
 }
 
@@ -5008,15 +5549,10 @@ fn reply_now(
       )),
     )
     Ok(stored) ->
-      case queued.purpose, acknowledges_inferred_work(stored, queued.purpose) {
+      case queued.purpose, may_acknowledge(host, queued, stored) {
         tools.Answer, _ -> answer_with_words(host, queued, stored.trigger)
-        _, True -> #(
-          host,
-          Error(tools.NotPermitted(
-            "an acknowledgement is not sent for inferred work; use clarify or decline if the sender needs an answer",
-          )),
-        )
-        _, False ->
+        _, Error(refusal) -> #(host, Error(refusal))
+        _, Ok(Nil) ->
           case project_relay.is_relayed(queued.subject.value) {
             True -> write_relay_reply(host, queued, stored.trigger)
             False -> write_reply(host, queued)
@@ -5169,13 +5705,7 @@ fn may_be_told(
   trigger: model.Trigger,
   text: String,
 ) -> Result(Nil, tools.Refusal) {
-  let open =
-    list.any(host.config.policy.sources.relays, fn(relay) {
-      relay.name == trigger.source.value
-      && project_relay.listed_and_shared(relay, trigger.actor.value)
-    })
-
-  use <- bool.lazy_guard(when: !open, return: fn() {
+  use <- bool.lazy_guard(when: !listed_now(host, trigger), return: fn() {
     Error(tools.NotPermitted(
       "the owner does not let you answer the sender of "
       <> trigger.id.value
@@ -5187,6 +5717,14 @@ fn may_be_told(
     return: Error(tools.NotPermitted("the answer is too long; shorten it")),
     otherwise: fn() { Ok(Nil) },
   )
+}
+
+/// Whether a relay's table lists the sender and shares something with them now.
+fn listed_now(host: Host, trigger: model.Trigger) -> Bool {
+  list.any(host.config.policy.sources.relays, fn(relay) {
+    relay.name == trigger.source.value
+    && project_relay.listed_and_shared(relay, trigger.actor.value)
+  })
 }
 
 /// Writes a message of the router's to the owner. The text and the event that
@@ -5248,20 +5786,49 @@ fn say_now(
   }
 }
 
-/// Whether a reply is an acknowledgement of a trigger the project admitted
-/// only by inference. Clarifying and declining stay open, because they tell a
-/// person something they need.
-fn acknowledges_inferred_work(
+/// Refuses an acknowledgement of a trigger the project admitted only by inference.
+/// Clarifying and declining stay open, because they tell a person something they
+/// need, and so does telling a sender that their message became work, if the owner
+/// lets the router answer them: nothing else can answer it then. That is said once,
+/// or two agents could thank each other for as long as they ran.
+fn may_acknowledge(
+  host: Host,
+  queued: tools.Reply,
   stored: state.TriggerRecord,
-  purpose: tools.Purpose,
-) -> Bool {
-  case purpose, stored.admission {
-    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) -> True
+) -> Result(Nil, tools.Refusal) {
+  let tells_of_work = asking.invited(stored.trigger) && became_work(stored.fate)
+  let word = purpose_word(tools.Acknowledge)
+
+  // Whether the sender may still be told is asked of the table in force.
+  case queued.purpose, stored.admission {
+    tools.Acknowledge, gate.Admitted(model.Inferred, _, _) -> {
+      use <- bool.guard(
+        when: !tells_of_work,
+        return: Error(tools.NotPermitted(
+          "an acknowledgement is not sent for inferred work; use clarify or decline if the sender needs an answer",
+        )),
+      )
+      use <- bool.guard(
+        when: list.any(host.replies, fn(said) {
+          said.0 == queued.subject.value && said.1 == word
+        }),
+        return: Error(tools.NotPermitted("you have told the sender already")),
+      )
+      may_be_told(host, stored.trigger, queued.text)
+    }
     tools.Acknowledge, _
     | tools.Clarify, _
     | tools.Decline, _
     | tools.Answer, _
-    -> False
+    -> Ok(Nil)
+  }
+}
+
+/// Whether the router opened a ticket for a message.
+fn became_work(fate: state.Fate) -> Bool {
+  case fate {
+    state.Decided(state.Accepted(_)) -> True
+    state.Decided(_) | state.Awaiting | state.Offered -> False
   }
 }
 
@@ -6112,9 +6679,10 @@ fn start_worker(
   case state.ticket(host.engine, model.TicketId(ticket)) {
     Error(_) -> settle(host, row)
     Ok(found) ->
-      case bound_session(found, seq) {
-        Some(_) -> settle(mark_live(host, found, seq), row)
-        None -> {
+      case bound_session(found, seq), allowance_left(host, found) {
+        Some(_), _ -> settle(mark_live(host, found, seq), row)
+        None, Error(why) -> given_up(host, row, found.id, seq, why)
+        None, Ok(Nil) -> {
           let request =
             StartRequest(
               cut: cut_of(host),
@@ -6162,13 +6730,18 @@ fn new_session(
   case template_state.admits(host.template) {
     False -> host
     True ->
-      case request.place {
-        project_place.Here ->
+      case request.place, host.config.policy.local_work {
+        // The daemon's file does not change while it runs, so trying again would
+        // only leave the ticket looking busy. The session builder refuses such a
+        // worker as well (`project_start.seat`).
+        project_place.Here, LocalWorkRefused ->
+          given_up(host, row, ticket.id, seq, project_settings.no_local_work)
+        project_place.Here, LocalWorkAllowed ->
           case host.ports.start_session(request) {
             Ok(session) -> started(host, row, ticket, seq, session)
             Error(reason) -> start_failed(host, row, ticket, seq, reason)
           }
-        project_place.OnExecutor(..) | project_place.InPool(..) ->
+        project_place.OnExecutor(..), _ | project_place.InPool(..), _ ->
           start_elsewhere(host, row, ticket, seq, request)
       }
   }
@@ -6954,8 +7527,10 @@ fn start_check(
     Ok(found) ->
       case awaits_check(found, commit), host.config.policy.check {
         False, _ -> settle(host, row)
-        True, None ->
-          review(host, found, commit, model.NoCheckConfigured) |> settle(row)
+
+        // With no check there is nothing to wait for. The project's handover
+        // says whether the commit waits for a person or goes on without one.
+        True, None -> unchecked(host, found, commit) |> settle(row)
         True, Some(_) if row.attempts >= max_task_attempts ->
           review(
             host,
@@ -7404,6 +7979,21 @@ fn review(
   )
 }
 
+/// Rests a commit that no check can vouch for: with a person, or published as
+/// the project's handover says. A publish that `[project].publish` refuses still
+/// reaches `start_publish`, which tells a person that publishing is off.
+fn unchecked(host: Host, found: Ticket, commit: String) -> Host {
+  case host.config.unchecked {
+    project_handover.HoldUnchecked ->
+      review(host, found, commit, model.NoCheckConfigured)
+    project_handover.PublishUnchecked ->
+      committed_or_same(
+        host,
+        event.PublishedUnchecked(found.id, model.CommitId(commit)),
+      )
+  }
+}
+
 /// The facts a pull request is built from, if the ticket is publishable at
 /// this commit: open, mandate standing, and the commit is
 /// the one a pass or a person vouched for.
@@ -7433,11 +8023,16 @@ fn publish_facts(
     True, readiness.Published(by, vouched) ->
       case vouched == model.CommitId(commit) {
         True ->
-          Ok(project_publish.Facts(
-            ticket: ticket.id.value,
-            commit:,
-            verified: project_publish.Overridden(by: by.value),
-          ))
+          Ok(
+            project_publish.Facts(
+              ticket: ticket.id.value,
+              commit:,
+              verified: case by.value == work.no_person {
+                True -> project_publish.Unchecked
+                False -> project_publish.Overridden(by: by.value)
+              },
+            ),
+          )
         False -> Error(Nil)
       }
     True, readiness.InProgress
@@ -7948,9 +8543,20 @@ fn deliver_to_worker(
             False -> settle(host, row)
           }
         Some(session) ->
-          admit(host, session, trigger, text, peer_mail.MayWake, fn(ok) {
-            delivered(host, row, ticket, trigger, ok)
-          })
+          case allowance_left(host, current) {
+            Ok(Nil) ->
+              admit(host, session, trigger, text, peer_mail.MayWake, fn(ok) {
+                delivered(host, row, ticket, trigger, ok)
+              })
+
+            // A message would wake a worker that was stopped for what it used.
+            Error(_) ->
+              committed_or_same(
+                host,
+                event.InputFailed(current.id, model.TriggerId(trigger)),
+              )
+              |> settle(row)
+          }
       }
   }
 }
@@ -8146,7 +8752,11 @@ fn candidates_under(
     // Jev sorts work and has no result for a question, so a message the router
     // may answer goes to the router. Jev would open a ticket for it or turn it
     // down.
-    use <- bool.guard(when: asking.invited(stored.trigger), return: Error(Nil))
+    // So does one that is only to be read, since Jev can't keep a note.
+    use <- bool.guard(
+      when: asking.invited(stored.trigger) || asking.overheard(stored),
+      return: Error(Nil),
+    )
     use held <- result.try(dict.get(host.texts, trigger))
     use strength <- result.try(admitted_strength(stored))
 
@@ -8500,6 +9110,16 @@ fn jev_pin_held(
   && host.engine.prompt_revision == wanted.prompt_revision
 }
 
+/// Refuses a ticket that the router would keep on a machine that runs no project
+/// work, before the ticket exists. The session builder would refuse its worker.
+fn may_run(host: Host, runs: tools.Runs) -> Result(Nil, tools.Refusal) {
+  case runs, host.config.policy.local_work {
+    tools.OnThisMachine, LocalWorkRefused ->
+      Error(tools.NotPermitted(project_settings.no_local_work))
+    tools.OnThisMachine, LocalWorkAllowed | tools.AsSet, _ -> Ok(Nil)
+  }
+}
+
 /// Where a ticket's worker runs: the project's setting, unless the router kept
 /// this one on this machine.
 fn place_for(host: Host, ticket: String) -> Place {
@@ -8525,6 +9145,21 @@ fn with_answered(host: Host, trigger: String, text: Trigger) -> Trigger {
   }
 }
 
+/// A message's text, headed by a line that says so when nobody said it to the
+/// agent, so that the router doesn't take it for a request.
+fn with_overheard(host: Host, trigger: String, text: Trigger) -> Trigger {
+  let overheard =
+    state.record(host.engine, model.TriggerId(trigger))
+    |> result.map(asking.overheard)
+    |> result.unwrap(False)
+
+  // The heading goes on at delivery, so the stored words stay the sender's.
+  case overheard {
+    True -> Trigger(..text, body: project_news.overheard(text.body))
+    False -> text
+  }
+}
+
 /// Delivers a batch of candidate triggers to the router. The row settles only
 /// when every trigger was admitted, and that moment starts the router-turn
 /// clock. After ten failed attempts the turn is ended, which returns the
@@ -8534,6 +9169,7 @@ fn offer_to_router(
   row: project_ledger.Effect,
   triggers: List(String),
 ) -> Host {
+  let host = current_router(host)
   let router = host.config.router_session
 
   // The turn's clock starts before the router is told, so that anything the
@@ -8549,7 +9185,10 @@ fn offer_to_router(
       case dict.get(host.texts, trigger) {
         Error(Nil) -> Admitted
         Ok(text) -> {
-          let text = with_answered(host, trigger, text)
+          let text =
+            with_answered(host, trigger, text)
+            |> with_offers(host, trigger, _)
+            |> with_overheard(host, trigger, _)
 
           // A candidate offered again must reach the router again, and a
           // receipt keyed on the trigger alone would admit nothing the second
@@ -8586,6 +9225,51 @@ fn offer_to_router(
   }
 }
 
+/// Stops the router's session when the owner's instructions changed since it was
+/// opened, so that the delivery that follows opens it again on the new ones. They
+/// are in the prompt, which a session pins when it opens, and a router lives as
+/// long as its project: it would go on by words that its owner took back.
+///
+/// Only a router at rest is stopped. A run outlives the turn it answered, and the
+/// end of a stopped one would be taken for the end of the new batch's. A batch that
+/// finds a run going, or whose stop fails, is delivered all the same, and the next
+/// one tries again: old words answer better than none.
+fn current_router(host: Host) -> Host {
+  // `heard` is stamped by every message of a run and cleared by its end.
+  let resting = host.heard.1 == 0
+
+  // Most batches find the words unchanged, and cost one read of the catalogue.
+  case host.ports.about(), resting {
+    Error(_), _ | Ok(_), False -> host
+    Ok(about), True if about.instructions == host.routed_under -> host
+    Ok(about), True ->
+      case host.ports.stop_session(host.config.router_session) {
+        Ok(Nil) -> {
+          log.info(host.ports.logger, "project.router_reopened", [
+            field.text(key: "reason", value: "its instructions changed"),
+          ])
+          Host(..host, routed_under: about.instructions)
+        }
+        Error(reason) -> {
+          log.warn(host.ports.logger, "project.router_not_stopped", [
+            field.text(key: "reason", value: reason),
+          ])
+          host
+        }
+      }
+  }
+}
+
+/// A message's text, headed by a line that says so when its turn is not the first.
+/// The count is the engine's, which a person's requeue starts again: what the
+/// router did before a person asked for a fresh look is not held against it.
+fn with_offers(host: Host, trigger: String, text: Trigger) -> Trigger {
+  case state.offer_count(host.engine, model.TriggerId(trigger)) > 1 {
+    True -> Trigger(..text, body: project_news.again(text.body))
+    False -> text
+  }
+}
+
 /// Performs a wake: tells the router which tickets came to rest. A wake whose turn
 /// was ended before it could be sent says nothing any more, and its row goes.
 fn tell_router(
@@ -8611,7 +9295,10 @@ fn tell_router(
 
   // A router that cannot be reached loses the news and not its next batch.
   case told {
-    Admitted -> Host(..host, offered_at_ms: started) |> settle(row)
+    Admitted ->
+      Host(..host, offered_at_ms: started)
+      |> woken(told, started)
+      |> settle(row)
     NotYet(_) if row.attempts >= 9 ->
       committed_or_same(host, event.RouterTurnEnded) |> settle(row)
     NotYet(_) -> defer(host, row)
@@ -8639,7 +9326,18 @@ fn resting(host: Host, id: String) -> Result(project_news.Resting, Nil) {
     check: dict.get(host.checks, id)
       |> option.from_result
       |> option.map(fn(check) { check.outcome }),
+    askers: news.askers(host.engine, ticket.id)
+      |> list.filter(may_still_be_told(host, _))
+      |> list.map(fn(id) { id.value }),
   )
+}
+
+/// Whether the table in force still lets the router answer a message. The mark the
+/// message arrived with may be older than the owner's last word on it.
+fn may_still_be_told(host: Host, id: model.TriggerId) -> Bool {
+  state.record(host.engine, id)
+  |> result.map(fn(stored) { listed_now(host, stored.trigger) })
+  |> result.unwrap(False)
 }
 
 /// What a delivery attempt came to. A failure carries the reason the session
@@ -9789,6 +10487,8 @@ fn sharing(relays: List(project_sources.Relay)) -> List(JsonValue) {
         project_sources.StartsNothing -> "no"
         project_sources.StartsWait -> "yes, and the owner reads it first"
         project_sources.StartsGo -> "yes"
+        project_sources.StartsOpen ->
+          "yes, and for one named in `to` also after you read somebody else's message or looked something up"
       }),
     ),
     #("team_of_at_most", json.Int(relay.team_size)),
@@ -9895,6 +10595,8 @@ fn refusal_text(refusal: Refusal) -> String {
       "message " <> trigger.value <> " was not offered to you"
     event.TriggerNotAdmitted(trigger:) ->
       "message " <> trigger.value <> " was not admitted by the gate"
+    event.AcceptRefused(gate.EnoughToday) ->
+      "as many of these messages as one day may have went to a worker already, so this one can't; the owner can still ask for the work"
     event.AcceptRefused(..) -> "the gate refuses to accept that message"
     event.NotAPersonsMessage(trigger:) ->
       "message " <> trigger.value <> " is not a person's explicit message"
@@ -10237,15 +10939,42 @@ pub fn routines(handle: Handle) -> Result(List(Routine), String) {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_host.routine_finished(handle, "c-9", 3, project_routines.Quiet)
+/// // project_host.routine_finished(handle, "c-9", 3, outcome, shown)
 /// ```
 pub fn routine_finished(
   handle: Handle,
   id: String,
   run: Int,
   outcome: project_routines.Outcome,
+  shown: tools.ProgramEnd,
 ) -> Nil {
-  process.send(handle.commands, RoutineFinished(id, run, outcome))
+  process.send(handle.commands, RoutineFinished(id, run, outcome, shown))
+}
+
+/// Runs a program of the router's and waits for its end. The wait covers the whole
+/// of a run and the close of the one before, so the actor's own deadline comes
+/// first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.run_program(handle, tools.ProgramWanted(source, 60_000))
+/// ```
+pub fn run_program(
+  handle: Handle,
+  wanted: tools.ProgramWanted,
+) -> Result(tools.ProgramEnd, tools.Refusal) {
+  let waiting =
+    wanted.within_ms
+    + project_program.opening_ms
+    + 2
+    * project_program.closing_ms
+
+  call.try_call(handle.commands, waiting:, sending: RunProgram(wanted, _))
+  |> result.replace_error(tools.Unavailable(
+    "the project gave no answer about the program",
+  ))
+  |> result.flatten
 }
 
 /// Tells the actor that the turn which ran a routine is over. It is a cast, sent
@@ -10697,7 +11426,7 @@ fn requeue_now(
 
 // --- sources and rules -------------------------------------------------------
 
-/// A person's mode for one rule: `off`, `observe` or `auto`. The engine is the
+/// A person's mode for one rule: `off`, `observe`, `auto` or `limited`. The engine is the
 /// authority on `auto`, which it refuses without a current passing verdict for
 /// the rule's source and rule, measured under the policy version, router prompt
 /// and model in force. The refusal says which of those is missing.
@@ -10851,10 +11580,14 @@ fn set_mode_now(
 ) -> #(Host, Result(Nil, String)) {
   let known =
     list.find(host.config.policy.sources.rules, fn(each) { each.name == rule })
+    |> result.map_error(fn(_) { "there is no rule " <> rule })
+    |> result.try(fn(found) {
+      project_sources.may_be(found, mode) |> result.replace(found)
+    })
 
   // Only a rule the owner configured has a mode to set.
   case known {
-    Error(Nil) -> #(host, Error("there is no rule " <> rule))
+    Error(words) -> #(host, Error(words))
     Ok(found) -> {
       let source = model.SourceId(found.source)
 
@@ -11343,6 +12076,7 @@ fn mode_word(mode: model.Mode) -> String {
     model.Off -> "off"
     model.Observe -> "observe"
     model.Auto -> "auto"
+    model.Limited -> "limited"
   }
 }
 
@@ -11356,10 +12090,21 @@ fn configure_rules(host: Host) -> Host {
     let source = model.SourceId(rule.source)
     let id = model.RuleId(rule.name)
 
-    // A rule the ledger knows keeps the mode the ledger gave it.
-    case dict.has_key(acc.engine.modes, #(source, id)) {
-      True -> acc
-      False -> first_mode(acc, source, id, rule.mode)
+    // A rule the ledger knows keeps the mode the ledger gave it, while the file
+    // still has what that mode needs. `limited` without `from` would be for
+    // everybody.
+    case dict.get(acc.engine.modes, #(source, id)) {
+      Error(Nil) -> first_mode(acc, source, id, rule.mode)
+      Ok(mode) ->
+        case project_sources.may_be(rule, mode) {
+          Ok(Nil) -> acc
+          Error(_) -> {
+            log.warn(acc.ports.logger, "project.limited_needs_from", [
+              field.ident(key: "rule", value: rule.name),
+            ])
+            committed_or_same(acc, event.ModeSet(source, id, model.Observe))
+          }
+        }
     }
   })
 }
@@ -11376,7 +12121,8 @@ fn first_mode(
   // verdict. Without one it starts as `observe`, and the log says so.
   case mode {
     model.Off -> host
-    model.Observe -> committed_or_same(host, event.ModeSet(source, rule, mode))
+    model.Observe | model.Limited ->
+      committed_or_same(host, event.ModeSet(source, rule, mode))
     model.Auto ->
       case commit(host, event.ModeSet(source, rule, model.Auto)) {
         Ok(next) -> next
@@ -12452,6 +13198,7 @@ fn from_document(
       kept_trees: dict.new(),
       landed: dict.new(),
       places: dict.new(),
+      weighed: Weighed(0, dict.new(), set.new()),
       arrivals: dict.from_list(document.arrivals),
       gone: document.gone,
       said: document.said,

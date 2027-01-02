@@ -71,6 +71,7 @@ fn room() -> Relay {
     account: "loom-bot",
     replies: RepliesWait,
     share: None,
+    overheard: project_sources.LeavesOverheard,
     starts: project_sources.StartsNothing,
     checker: None,
     team_size: 0,
@@ -92,6 +93,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        overheard: project_sources.LeavesOverheard,
         starts: project_sources.StartsNothing,
         checker: None,
         team_size: 0,
@@ -105,6 +107,7 @@ pub fn a_relay_is_read_beside_the_github_source_test() {
         account: "loom-bot",
         replies: RepliesWait,
         share: None,
+        overheard: project_sources.LeavesOverheard,
         starts: project_sources.StartsNothing,
         checker: None,
         team_size: 0,
@@ -184,6 +187,29 @@ pub fn a_relay_table_that_could_be_misread_is_refused_test() {
   // A name is one relay's, and there is one repository.
   assert result.is_error(parse(room_table <> room_table))
   assert result.is_error(parse(github_table <> github_table))
+}
+
+// `limited` acts with no measurement behind it, so it is refused without the names it
+// is for, and then applies to nobody else.
+pub fn a_limited_rule_names_whom_it_is_for_test() {
+  let rule =
+    "[[rule]]\nname = \"reports\"\nsource = \"room\"\nmode = \"limited\"\nmatch = [\"report\"]\n"
+  assert result.is_error(parse(room_table <> rule))
+  let assert Ok(sources) =
+    parse(room_table <> rule <> "from = [\"build-agent\"]\n")
+    as "the rule has its names"
+  let matches = fn(name) {
+    project_sources.matching(
+      sources.rules,
+      "room",
+      model.ListedBot,
+      name,
+      "report 12",
+    )
+    |> option.is_some
+  }
+  assert matches("build-agent")
+  assert !matches("other")
 }
 
 pub fn a_rule_names_a_source_that_exists_and_goes_where_its_relay_goes_test() {
@@ -358,7 +384,10 @@ pub fn starting_needs_a_share_test() {
     == Ok([project_sources.StartsWait])
   assert table(shared <> "starts = \"allowed\"\n")
     == Ok([project_sources.StartsGo])
+  assert table(shared <> "starts = \"open\"\n")
+    == Ok([project_sources.StartsOpen])
   assert result.is_error(table("starts = \"held\"\n"))
+  assert result.is_error(table("starts = \"open\"\n"))
   assert result.is_error(table(shared <> "starts = \"yes\"\n"))
 }
 
@@ -550,4 +579,20 @@ fn relay_names() -> qcheck.Generator(String) {
 fn codepoint(letter: String) -> UtfCodepoint {
   let assert [point] = string.to_utf_codepoints(letter) as "one letter"
   point
+}
+
+// What was only said nearby is left unless the table says to read it, and a
+// word that is neither is refused.
+pub fn reading_what_was_overheard_is_the_owners_to_say_test() {
+  let table = fn(lines) {
+    parse(forum_table <> lines)
+    |> result.map(fn(sources) {
+      list.map(sources.relays, fn(relay) { relay.overheard })
+    })
+  }
+  assert table("") == Ok([project_sources.LeavesOverheard])
+  assert table("overheard = \"ignored\"")
+    == Ok([project_sources.LeavesOverheard])
+  assert table("overheard = \"read\"") == Ok([project_sources.ReadsOverheard])
+  assert result.is_error(table("overheard = \"all\""))
 }

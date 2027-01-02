@@ -945,7 +945,8 @@ fn start_one(run: Run, pick: Int) -> Run {
   let allowed = case pick % 6, project_world.starts(run.lives) {
     3, _ | 5, _ | _, project_sources.StartsNothing -> None
     _, project_sources.StartsWait -> Some(tools.WaitsForOwner)
-    _, project_sources.StartsGo -> Some(tools.GoesOut)
+    _, project_sources.StartsGo | _, project_sources.StartsOpen ->
+      Some(tools.GoesOut)
   }
 
   // A refusal is always safe, because the run may have read somebody's message.

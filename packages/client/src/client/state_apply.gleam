@@ -19,7 +19,7 @@
 //// which is how two children of one parent share an import. The session's
 //// branch is created with `git worktree add -b` or `git checkout -b`, and Git
 //// refuses a name that exists. `Reset` is the one placement that moves a branch,
-//// and only the session's own, in a tree no session has written yet, and the
+//// and only the session's own, and the
 //// one that keeps a second ref per session, `refs/loom/applied/<session>`, which
 //// names the tip last applied there and is rewritten by each apply that moves
 //// the tree. No transport is used by apply itself. A fetch
@@ -76,7 +76,9 @@
 //// a repeated request changes nothing. A tip that is only an ancestor of the
 //// tree's `HEAD` is not a repeat: it moves the tree. A dirty state's
 //// snapshot commit is checked out as it is, which means the session sees the
-//// sender's uncommitted work as committed content.
+//// sender's uncommitted work as committed content. `KeptGround` is the one exception
+//// to the clean tree: the files the session added stay, and every tracked file is set
+//// to the state's (protocol-change/172).
 ////
 //// ## Flow
 ////
@@ -100,7 +102,7 @@
 //// 5. `import_bundle` is the shared part: it answers the incoming ref, creating
 ////    it from the bundle when absent.
 
-import client/state_object.{type State}
+import client/state_object.{type Ground, type State, CleanGround, KeptGround}
 import client/worktree_git.{type Git}
 import client/worktrees
 import filepath
@@ -152,11 +154,12 @@ pub type Placement {
     repository: String,
     /// The tree's directory. It must be a canonical directory holding a plain
     /// `.git` file, and a linked worktree of `repository` on the branch
-    /// `loom/<session>`. It may be written only by this apply, because the
-    /// session has not run in it yet.
+    /// `loom/<session>`. On `CleanGround` the session has not run in it yet.
     worktree: String,
     /// The session the tree is for. It names the branch `loom/<session>`.
     session: String,
+    /// What the tree may hold besides its last checkout.
+    ground: Ground,
   )
 }
 
@@ -221,8 +224,8 @@ pub fn apply(
       into_worktree(git, bundle, state, repository, destination, session)
     Clone(destination:, session:) ->
       into_clone(git, bundle, state, destination, session)
-    Reset(repository:, worktree:, session:) ->
-      into_existing(git, bundle, state, repository, worktree, session)
+    Reset(repository:, worktree:, session:, ground:) ->
+      into_existing(git, bundle, state, repository, worktree, session, ground)
   }
 }
 
@@ -613,6 +616,10 @@ fn into_clone(
 /// whose edits the operator discarded, or a commit the executor's workspace had
 /// before the session did.
 ///
+/// `KeptGround` is for a session that lives in its tree from one state to the
+/// next, which a project's routine does. The files it added stay, and the
+/// repository's own are set to the state's.
+///
 /// The record rests on one assumption: `loom/<session>` is moved only by an apply
 /// or by the session. A branch deleted out of band is made again from the base
 /// (`worktrees.recreate`), and a request for the recorded tip would then be
@@ -624,6 +631,7 @@ fn into_existing(
   repository: String,
   worktree: String,
   session: String,
+  ground: Ground,
 ) -> Result(Applied, String) {
   use branch <- result.try(branch_of(session))
   use Nil <- result.try(check_repository(repository))
@@ -634,15 +642,26 @@ fn into_existing(
   use head <- result.try(head_of(git, worktree))
   let applied = Applied(ref:, tip: state.tip, destination: worktree, branch:)
 
-  // The last apply of this state decides, and the tree's own tip is the other
-  // way a state is already in place.
-  case last == Some(state.tip), head == state.tip {
-    True, _ -> Ok(applied)
-    False, True ->
+  // On clean ground the last apply of this state decides, and the tree's own tip
+  // is the other way a state is already in place. On kept ground neither says
+  // anything of the files, which the session may have changed since, so the
+  // checkout is always made.
+  case ground, last == Some(state.tip), head == state.tip {
+    CleanGround, True, _ -> Ok(applied)
+    CleanGround, False, True ->
       record_applied(git, repository, session, state.tip)
       |> result.replace(applied)
-    False, False -> {
-      use Nil <- result.try(require_clean(git, worktree))
+    CleanGround, False, False | KeptGround, _, _ -> {
+      // Only kept ground may hold changes, and only there is the checkout forced.
+      use checkout <- result.try(case ground {
+        CleanGround ->
+          require_clean(git, worktree)
+          |> result.replace(["checkout", "--quiet"])
+
+        // Git leaves an untracked file where it is unless the tip has one of the
+        // same name.
+        KeptGround -> Ok(["checkout", "--quiet", "--force"])
+      })
 
       // The record is dropped before the branch moves and written after, so a
       // crash at any point leaves either no record, which the other arms answer
@@ -651,11 +670,12 @@ fn into_existing(
       // request for the older tip would be answered as applied.
       use _ <- result.try(forget_applied(git, repository, session, last))
       let writable = [repository <> "/.git", worktree]
-      use _ <- result.try(
-        checked_out(git, worktree, writable, [
-          "checkout", "--quiet", "-B", branch, state.tip,
-        ]),
-      )
+      use _ <- result.try(checked_out(
+        git,
+        worktree,
+        writable,
+        list.append(checkout, ["-B", branch, state.tip]),
+      ))
       record_applied(git, repository, session, state.tip)
       |> result.replace(applied)
     }

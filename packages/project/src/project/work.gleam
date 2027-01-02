@@ -44,8 +44,9 @@ import project/model.{
   type CommitId, type Head, type PrincipalId, type PullRequestRef, type Report,
   type SessionEnd, type SessionId, type TicketId, type TicketTitle,
   type TriggerId, Abandoned, Asking, Blocked, ByPerson, ByRouting, Dropped,
-  Explicit, Failed, Head, Mandate, NoHead, NoQuestion, PersonHeard, Progress,
-  Satisfied, Scope, Silent, StoppedByPerson, Subscription, Waiting, Wanting,
+  Explicit, Failed, Head, Mandate, NoHead, NoQuestion, PersonHeard, PrincipalId,
+  Progress, Satisfied, Scope, Silent, StoppedByPerson, Subscription, Waiting,
+  Wanting,
 }
 import project/readiness
 import project/schedule
@@ -735,10 +736,16 @@ pub fn recheck(current: State, id: TicketId) -> Step {
 /// message never reaches a worker whose mandate is explicit, the same rule
 /// `intake` applies when the message first arrives, so a retry cannot deliver
 /// what a live session was never given. A note of the router's was given to the
-/// worker it is about, whatever the mandate.
+/// worker it is about, whatever the mandate. On an inferred ticket an inferred
+/// message counts only if it was let through: one that the gate or a full day held
+/// back stays back.
 fn may_steer(current: State, ticket: Ticket, trigger: TriggerId) -> Bool {
   case ticket.mandate.strength, state.record(current, trigger) {
-    model.Inferred, _ -> True
+    model.Inferred, Ok(stored) ->
+      admitted_strength(stored) == Explicit
+      || model.is_note(stored.trigger)
+      || state.reached_a_worker(stored.fate)
+    model.Inferred, Error(_) -> False
     Explicit, Ok(stored) ->
       admitted_strength(stored) == Explicit || model.is_note(stored.trigger)
     Explicit, Error(_) -> False
@@ -1163,6 +1170,57 @@ pub fn person_published(
         commit,
       ))
       |> then_rest(id)
+  }
+}
+
+/// The name a publish without a person is recorded under. No principal has it,
+/// because the setting did this and nobody did.
+pub const no_person = "project.handover"
+
+/// The project's settings publish a head that no check could vouch for,
+/// because the project has none (protocol-change/174).
+///
+/// It asks what a passing check asks: the head is the one a check was requested
+/// for and the ticket is still in progress. A change to a protected path is
+/// sent to review and never gets this far. It publishes inferred work too,
+/// which is the point of the setting and why it is off unless the owner's
+/// configuration turns it on.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> Error(Stale(id)) for a commit no check was requested for
+/// ```
+pub fn published_unchecked(
+  current: State,
+  id: TicketId,
+  commit: CommitId,
+) -> Step {
+  use ticket <- result.try(open_ticket(current, id))
+  let requested =
+    ticket.head == Some(commit) && ticket.last_checked == Some(commit)
+
+  // A ticket that waits for a person, or already has its answer, keeps it.
+  case requested, ticket.readiness {
+    True, readiness.InProgress ->
+      Ok(publish(
+        current,
+        state.Ticket(
+          ..ticket,
+          readiness: readiness.person_publishes(
+            ticket.readiness,
+            PrincipalId(no_person),
+            commit,
+          ),
+        ),
+        commit,
+      ))
+      |> then_rest(id)
+    True, readiness.AwaitingReview
+    | True, readiness.Ready(_)
+    | True, readiness.Published(_, _)
+    | False, _
+    -> Error(event.Stale(id))
   }
 }
 

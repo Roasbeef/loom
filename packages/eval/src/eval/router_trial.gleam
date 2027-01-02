@@ -53,6 +53,7 @@ import client/goalstate
 import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
+import client/project_handover
 import client/project_judge_session as scratch
 import client/project_place
 import client/project_records
@@ -227,6 +228,7 @@ fn silent() -> tools.Projects {
     routine: fn(_, _) { Error(unused) },
     start: fn(_, _) { Error(unused) },
     react: fn(_, _) { Ok(Nil) },
+    program: fn(_, _) { Error(unused) },
   )
 }
 
@@ -478,6 +480,7 @@ fn relay(sharing: Sharing) -> project_sources.Relay {
     },
     checker: None,
     team_size: 0,
+    overheard: project_sources.LeavesOverheard,
   )
 }
 
@@ -491,6 +494,7 @@ fn for_strangers(sharing: Sharing) -> project_sources.Rule {
     matches: [""],
     approvals: model.ApprovalsNotGranted,
     senders: [model.Unlisted],
+    from: [],
   )
 }
 
@@ -624,6 +628,7 @@ fn config(path: String, set: Set) -> project_host.Config {
   }
 
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "bench",
     workspace: router_files.workspace,
     router_session: "router",
@@ -643,6 +648,7 @@ fn ports(note: String, files: List(decisions.File)) -> project_host.Ports {
   project_host.Ports(
     now_ms: ffi_os.system_time_ms,
     start_session: fn(request) { Ok("worker-" <> request.key) },
+    used_by: fn(_) { Ok(0) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
     remember_routine: fn(_, _) { Nil },

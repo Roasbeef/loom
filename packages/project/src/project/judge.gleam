@@ -223,7 +223,7 @@ pub fn replay_choice(frame: Frame, classify: Classify) -> Choice {
     gate.Admitted(strength, _, _) -> {
       let rule =
         option.map(frame.trigger.inputs.rule, fn(matched) { matched.rule })
-      let pair = gate.Pair(rule, model.Auto, gate.VerdictCurrent)
+      let pair = gate.Pair(rule, model.Auto, gate.VerdictCurrent, gate.RoomLeft)
 
       // Only a trigger the gate lets through reaches the router, so only then
       // is the router's recorded answer served.

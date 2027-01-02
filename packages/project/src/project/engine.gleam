@@ -124,6 +124,8 @@ fn moved(current: State, incoming: Event) -> Step {
       work.check_finished(current, ticket, finished)
     event.PersonPublished(ticket, by, commit) ->
       work.person_published(current, ticket, by, commit)
+    event.PublishedUnchecked(ticket, commit) ->
+      work.published_unchecked(current, ticket, commit)
     event.PersonStopped(ticket, by) -> work.person_stopped(current, ticket, by)
     event.PersonClosed(ticket, by) -> work.person_closed(current, ticket, by)
     event.RetryRequested(ticket, _) -> work.retry(current, ticket)
@@ -300,6 +302,7 @@ fn demote_stale(current: State) -> State {
         Auto, gate.VerdictMissing -> Observe
         Auto, gate.VerdictCurrent -> Auto
         Observe, _ -> Observe
+        model.Limited, _ -> model.Limited
         model.Off, _ -> model.Off
       }
     })

@@ -396,7 +396,10 @@ func probeEgress(args []string) {
 	// at the dial, which is the 502 that proves both.
 	const target = "allowed.invalid:443"
 	fmt.Fprint(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n"+auth+"\r\n")
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	// The proxy may spend its whole dial timeout on the name, as it does where
+	// no DNS answers, and only then refuse. The probe has to outlast that, or
+	// the two run out together and a refusal reads as a dead proxy.
+	conn.SetReadDeadline(time.Now().Add(jail.EgressDialTimeout + 5*time.Second))
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
 		fmt.Printf("proxy-unreachable: %v\n", err)

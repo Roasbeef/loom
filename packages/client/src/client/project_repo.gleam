@@ -1489,7 +1489,7 @@ fn clone_head(trees: Worktrees, clone: String) -> Result(String, String) {
 }
 
 /// The host repository's ref for the owner's `HEAD`, as it was last fetched.
-const base_ref = "refs/base/head"
+pub const base_ref = "refs/base/head"
 
 /// Fetches the owner's `HEAD` into the host repository as `base_ref` and
 /// answers its id. The owner's checkout is read and not written.

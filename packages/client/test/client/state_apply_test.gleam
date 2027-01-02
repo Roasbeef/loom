@@ -751,6 +751,7 @@ fn reset(scenario: Scenario, session: Int) -> state_apply.Placement {
     repository: scenario.receiver,
     worktree: destination(scenario.rig, session),
     session: worktree_rig.session(session),
+    ground: state_object.CleanGround,
   )
 }
 
@@ -974,6 +975,43 @@ pub fn a_scope_tree_with_changes_is_not_overwritten_test() {
   state_rig.stop(rig)
 }
 
+// A routine lives in its tree, so the files it added are its own to keep, and the
+// repository's are the project's.
+pub fn kept_ground_keeps_added_files_and_resets_the_repositorys_own_test() {
+  let scenario = scenario("reset-kept")
+  let rig = scenario.rig
+  let tree = scope_tree(scenario, 1)
+  let assert Ok(Nil) = simplifile.write(tree <> "/seen.txt", "mine\n")
+  let assert Ok(Nil) = simplifile.write(tree <> "/README", "changed\n")
+  assert apply_reset(scenario, 1)
+    == Error("the tree holds changes, and a state is not applied over them")
+
+  let kept = fn() {
+    state_apply.apply(
+      rig.git,
+      scenario.bundle,
+      scenario.state,
+      state_apply.Reset(
+        repository: scenario.receiver,
+        worktree: tree,
+        session: worktree_rig.session(1),
+        ground: state_object.KeptGround,
+      ),
+    )
+  }
+  let assert Ok(applied) = kept()
+  assert applied.tip == scenario.state.tip
+  assert simplifile.read(tree <> "/seen.txt") == Ok("mine\n")
+  assert simplifile.read(tree <> "/README") == Ok("dirty\n")
+
+  // The same state again still undoes a change to the repository's own file.
+  let assert Ok(Nil) = simplifile.write(tree <> "/README", "changed\n")
+  let assert Ok(_) = kept()
+  assert simplifile.read(tree <> "/README") == Ok("dirty\n")
+  assert simplifile.read(tree <> "/seen.txt") == Ok("mine\n")
+  state_rig.stop(rig)
+}
+
 pub fn a_tree_that_is_not_the_sessions_linked_worktree_is_refused_test() {
   let scenario = scenario("reset-wrong-tree")
   let rig = scenario.rig
@@ -985,6 +1023,7 @@ pub fn a_tree_that_is_not_the_sessions_linked_worktree_is_refused_test() {
       repository: scenario.receiver,
       worktree: destination(rig, 2),
       session: worktree_rig.session(1),
+      ground: state_object.CleanGround,
     )
   let assert Error(reason) =
     state_apply.apply(rig.git, scenario.bundle, scenario.state, wrong)
@@ -999,6 +1038,7 @@ pub fn a_tree_that_is_not_the_sessions_linked_worktree_is_refused_test() {
       repository: scenario.receiver,
       worktree: plain,
       session: worktree_rig.session(1),
+      ground: state_object.CleanGround,
     )
   let assert Error(_) =
     state_apply.apply(rig.git, scenario.bundle, scenario.state, plain_reset)
@@ -1022,6 +1062,7 @@ pub fn a_tree_that_is_not_the_sessions_linked_worktree_is_refused_test() {
       repository: scenario.receiver,
       worktree: strange,
       session: worktree_rig.session(1),
+      ground: state_object.CleanGround,
     )
   let assert Error(_) =
     state_apply.apply(rig.git, scenario.bundle, scenario.state, foreign)

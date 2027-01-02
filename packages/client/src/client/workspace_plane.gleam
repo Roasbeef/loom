@@ -409,6 +409,11 @@ pub type WorkspacePlane {
     /// Stops what `close_instance` stops explicitly: the language server,
     /// gracefully and then by its operation.
     close: fn() -> Nil,
+    /// Called when the whole daemon is stopping, before anything else is torn
+    /// down. A workspace on an executor asks it to keep the calls it has
+    /// running, for the next daemon to collect. A local workspace's calls die
+    /// with this VM, so it does nothing.
+    leave: fn() -> Nil,
   )
 }
 
@@ -1094,6 +1099,7 @@ fn plane_over(
     },
     fatal: fatal_roots(effect),
     close: fn() { stop_lsp(lsp_plane, broker_actor) },
+    leave: fn() { Nil },
   )
 }
 

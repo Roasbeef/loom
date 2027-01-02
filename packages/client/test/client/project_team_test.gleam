@@ -35,6 +35,7 @@ fn relay() -> Relay {
     account: "ada-bot",
     replies: project_sources.RepliesWait,
     share: None,
+    overheard: project_sources.LeavesOverheard,
     starts: project_sources.StartsWait,
     checker: Some(["/bin/check"]),
     team_size: 2,
@@ -138,13 +139,26 @@ pub fn a_member_has_its_own_relay_and_no_more_test() {
       matches: ["urgent"],
       approvals: model.ApprovalsNotGranted,
       senders: [],
+      from: [],
     )
   }
   let sources =
     project_sources.Sources(
       ..project_sources.none,
-      relays: [relay(), Relay(..relay(), name: "other")],
-      rules: [rule("room"), rule("other")],
+      relays: [
+        Relay(..relay(), starts: project_sources.StartsOpen),
+        Relay(..relay(), name: "other"),
+      ],
+      rules: [
+        project_sources.Rule(
+          ..rule("room"),
+          name: "a-few",
+          mode: model.Limited,
+          from: ["linter"],
+        ),
+        rule("room"),
+        rule("other"),
+      ],
     )
   let theirs = project_team.sources_for(sources, team(), 1, "/state/team-x-1")
   let assert [own] = theirs.relays as "a member has one relay"
@@ -156,7 +170,11 @@ pub fn a_member_has_its_own_relay_and_no_more_test() {
 
   // A member asks for no team of its own, whatever its proposer may.
   assert own.team_size == 0
-  assert list.map(theirs.rules, fn(rule) { rule.source }) == [own.name]
+
+  // Nor does it have a day of its own under `limited`, or start on a teammate's word.
+  assert own.starts == project_sources.StartsGo
+  assert list.map(theirs.rules, fn(rule) { #(rule.name, rule.source) })
+    == [#("urgent-room", own.name)]
   assert theirs.github == None
 
   // A table that names the relay no more leaves the member with nobody to hear.

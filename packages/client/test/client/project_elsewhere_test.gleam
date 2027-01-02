@@ -8,7 +8,9 @@
 
 import client/daemon/project_host
 import client/internal/ffi_os
+import client/project_handover
 import client/project_place
+import client/project_settings
 import core/json
 import gleam/erlang/process
 import gleam/int
@@ -50,6 +52,7 @@ fn config(
       project_host.Ports(..project_ports.inert(), place_of: fn(_) { place }),
     )
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",
@@ -62,11 +65,12 @@ fn config(
   )
 }
 
-// A clock that runs a minute for each reading, so that a back-off is over by the
-// next tick.
+// A clock that runs three seconds for each reading, so that a back-off is over in a
+// few ticks. It counts its own readings. It once counted with the runtime's unique
+// integers, which jump by whole ranges between schedulers, and on a busy machine a
+// start's sixteen minutes were over before its refusal was read.
 fn hurried() -> fn() -> Int {
-  let start = ffi_os.system_time_ms()
-  fn() { start + ffi_os.unique_positive_integer() * 60_000 }
+  project_ports.stepping_clock(3000)
 }
 
 /// Opens ticket `t-a`, whose worker has not reported yet.
@@ -90,7 +94,7 @@ fn opened(handle: project_host.Handle) -> Nil {
 /// The worker of the ticket's first assignment stops, so the host reads its head.
 fn stops(handle: project_host.Handle) -> Nil {
   let assert poll.Answered(Nil) =
-    poll.until(within: 20_000, every: 25, attempt: fn() {
+    poll.until(within: 40_000, every: 25, attempt: fn() {
       case
         project_host.report(
           handle,
@@ -234,7 +238,7 @@ pub fn commits_that_never_come_back_fail_the_worker_in_words_test() {
 /// Waits until the ticket's own text says something.
 fn says(handle: project_host.Handle, words: String) -> Nil {
   let assert poll.Answered(Nil) =
-    poll.until(within: 20_000, every: 25, attempt: fn() {
+    poll.until(within: 40_000, every: 25, attempt: fn() {
       case project_host.ticket(handle, "t-a") {
         Ok(detail) ->
           case string.contains(json.to_string(detail), words) {
@@ -246,6 +250,52 @@ fn says(handle: project_host.Handle, words: String) -> Nil {
     })
     as words
   Nil
+}
+
+// On a daemon that runs no project work, the router can't keep a ticket here: the
+// ticket is not opened, and no worker is asked for.
+pub fn a_ticket_is_not_kept_on_a_machine_that_runs_no_work_test() {
+  let asked = process.new_subject()
+  let plain =
+    config("unkept", fn(ports) {
+      project_host.Ports(
+        ..ports,
+        start_session: fn(request: project_host.StartRequest) {
+          process.send(asked, request.place)
+          Ok("session-" <> request.key)
+        },
+      )
+    })
+  let config =
+    project_host.Config(
+      ..plain,
+      policy: project_host.Policy(
+        ..plain.policy,
+        local_work: project_settings.LocalWorkRefused,
+      ),
+    )
+  let assert Ok(handle) = project_host.start(config) as "the actor starts"
+  let assert Ok(_) = project_host.post(handle, "a", "do a")
+    as "the post is taken"
+  let open = fn(runs) {
+    project_host.act_on_ticket(
+      handle,
+      tools.OpenTicket(
+        model.TriggerId("a"),
+        model.title("work on a"),
+        "All of it.",
+        None,
+        runs,
+      ),
+    )
+  }
+  assert open(tools.OnThisMachine)
+    == Error(tools.NotPermitted(project_settings.no_local_work))
+
+  // The same ticket goes where the project's workers go.
+  let assert Ok(_) = open(tools.AsSet) as "the ticket opens"
+  assert process.receive(asked, 5000) == Ok(place)
+  assert process.receive(asked, 200) == Error(Nil)
 }
 
 // A ticket opened to run here asks for its worker on this machine, though the

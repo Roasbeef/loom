@@ -11,6 +11,16 @@
 //// stage, the count of live assignments by slot, and a source and rule pair's
 //// gate view. They live here because more than one transition module asks
 //// them, and a question answered in two places is answered two ways.
+////
+//// ## Flow
+////
+//// `start` → `record` → `pair` → `set_fate` → `put_ticket` → `stage_of`
+////
+//// 1. `start` is the state before any event, and `record` finds a trigger in it.
+//// 2. `pair` is the gate's view of the trigger's source and rule, which decides
+////    whether inferred work may go on.
+//// 3. A transition writes back through `set_fate` and `put_ticket`.
+//// 4. `stage_of` says where a ticket stands for whoever shows it.
 
 import gleam/dict.{type Dict}
 import gleam/int
@@ -326,6 +336,8 @@ pub type News {
     waiting: List(TicketId),
     /// The tickets the router's turn is about. Empty for a turn over candidates.
     telling: List(TicketId),
+    /// The messages it has answered in this turn with what their work came to.
+    reported: List(TriggerId),
     /// When the router was woken, within the last hour, newest first.
     told_ms: List(Int),
     /// When it wrote to the owner, within the last hour, newest first.
@@ -795,25 +807,149 @@ fn assignment_fact(ticket: Ticket) -> stage.AssignmentFact {
   }
 }
 
-/// The gate's view of a source and rule pair.
+/// The gate's view of a source and rule pair, for a trigger that came at `at_ms`.
 ///
-/// A verdict is current when it passed under the policy version in force.
+/// A verdict is current when it passed under the policy version in force. The day
+/// is the 24 hours before the trigger, by the times the host gave the triggers, so a
+/// replay counts as the first run did.
 ///
 /// ## Examples
 ///
 /// ```gleam
-/// let pair = state.pair(state.start(config), model.SourceId("s"), option.None)
+/// let pair = state.pair(state.start(config), model.SourceId("s"), option.None, 0)
 /// assert pair.mode == model.Off
 /// ```
-pub fn pair(state: State, source: SourceId, rule: Option(RuleId)) -> gate.Pair {
+pub fn pair(
+  state: State,
+  source: SourceId,
+  rule: Option(RuleId),
+  at_ms: Int,
+) -> gate.Pair {
   case rule {
-    None -> gate.Pair(None, model.Off, gate.VerdictMissing)
+    None -> gate.Pair(None, model.Off, gate.VerdictMissing, gate.DayIsFull)
     Some(rule_id) ->
       gate.Pair(
         rule,
         mode_of(state, source, rule_id),
         verdict_of(state, source, rule_id),
+        room_of(state, source, rule_id, at_ms),
       )
+  }
+}
+
+/// Whether the pair's day has room for a trigger that came at `at_ms`. Only what
+/// reached a worker counts, whether it opened a ticket or joined one, because each
+/// costs a model's work. A person's explicit request is not the pair's to count.
+fn room_of(
+  state: State,
+  source: SourceId,
+  rule: RuleId,
+  at_ms: Int,
+) -> gate.Room {
+  let day_ago = at_ms - 86_400_000
+  let reached =
+    dict.values(state.triggers)
+    |> list.count(fn(stored) {
+      let trigger = stored.trigger
+      trigger.source == source
+      && trigger.at_ms > day_ago
+      && inferred_under(stored, rule)
+      && reached_a_worker(stored.fate)
+    })
+
+  // The trigger that asks is not decided yet, so it is not among them.
+  case reached < gate.max_limited_a_day {
+    True -> gate.RoomLeft
+    False -> gate.DayIsFull
+  }
+}
+
+/// Whether a ticket's workers have only an allowance (`gate.allowance`): nobody who
+/// may ask for work has written to it, and no verdict ever spoke for its rule. A
+/// ticket keeps its allowance when the owner turns the rule off, and one whose first
+/// message is no longer kept has one too.
+///
+/// A rule in `Auto` falls back to `Observe` whenever its verdict goes stale, such as
+/// on an update. What it had opened keeps running, so a rule outside `Limited` is
+/// asked for any verdict and not for a current one.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // state.has_allowance(state, ticket)
+/// ```
+pub fn has_allowance(state: State, ticket: Ticket) -> Bool {
+  let unasked =
+    ticket.mandate.strength == model.Inferred && !asked_for(state, ticket.id)
+
+  // The rule is the one that let the first message in.
+  case unasked, record(state, ticket.origin) {
+    False, _ -> False
+    True, Error(_) -> True
+    True, Ok(stored) ->
+      case stored.trigger.inputs.rule {
+        None -> True
+        Some(matched) -> {
+          let source = stored.trigger.source
+
+          mode_of(state, source, matched.rule) == model.Limited
+          || !dict.has_key(state.verdicts, #(source, matched.rule))
+        }
+      }
+  }
+}
+
+/// Whether a message of somebody who may ask for work reached the ticket. A note that
+/// the router wrote is nobody's request.
+fn asked_for(state: State, id: TicketId) -> Bool {
+  use stored <- list.any(dict.values(state.triggers))
+
+  // The four fates are the ones of `reached_a_worker`, with the ticket they name.
+  case stored.admission, stored.fate {
+    gate.Admitted(model.Explicit, _, _), Decided(Accepted(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Attached(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Resumed(ticket))
+    | gate.Admitted(model.Explicit, _, _), Decided(Delivered(ticket))
+    -> ticket == id && !model.is_note(stored.trigger)
+    _, _ -> False
+  }
+}
+
+/// Whether the gate let the trigger in by inference, under this rule.
+fn inferred_under(stored: TriggerRecord, rule: RuleId) -> Bool {
+  case stored.admission, stored.trigger.inputs.rule {
+    gate.Admitted(model.Inferred, _, _), Some(matched) -> matched.rule == rule
+    gate.Admitted(model.Inferred, _, _), None
+    | gate.Admitted(model.Explicit, _, _), _
+    | gate.NotAdmitted(_), _
+    -> False
+  }
+}
+
+/// Whether a trigger opened, joined or reopened a ticket.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert !state.reached_a_worker(state.Offered)
+/// ```
+pub fn reached_a_worker(fate: Fate) -> Bool {
+  case fate {
+    Decided(Accepted(_))
+    | Decided(Attached(_))
+    | Decided(Resumed(_))
+    | Decided(Delivered(_)) -> True
+    Decided(OwnMessage)
+    | Decided(RecordedOnly)
+    | Decided(StoppedTicket(_))
+    | Decided(Ignored)
+    | Decided(Answered)
+    | Decided(Shed)
+    | Decided(WouldAccept)
+    | Decided(Held(_))
+    | Decided(Unrouted(_))
+    | Awaiting
+    | Offered -> False
   }
 }
 

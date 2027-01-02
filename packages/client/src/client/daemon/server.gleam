@@ -5854,12 +5854,16 @@ fn project_set_mode(
     |> result.map_error(fn(_) { control_refusal("not_found") }),
   )
 
-  // The three words of a mode are the only ones there are.
+  // The words of a mode are the only ones there are.
   use parsed <- result.try(case mode {
     "off" -> Ok(project_model.Off)
     "observe" -> Ok(project_model.Observe)
     "auto" -> Ok(project_model.Auto)
-    _ -> Error(Refused("bad_request", "a mode is off, observe or auto", []))
+    "limited" -> Ok(project_model.Limited)
+    _ ->
+      Error(
+        Refused("bad_request", "a mode is off, observe, auto or limited", []),
+      )
   })
 
   use Nil <- result.map(

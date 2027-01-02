@@ -501,7 +501,7 @@ pub type Run {
   )
 }
 
-/// The mode a rule is set to. The client offers all three and leaves it to
+/// The mode a rule is set to. The client offers all four and leaves it to
 /// the daemon to refuse `auto` without a current passing verdict.
 pub type RuleMode {
   /// The rule matches nothing.
@@ -512,6 +512,9 @@ pub type RuleMode {
 
   /// The rule acts on its own.
   ModeAuto
+
+  /// The rule acts on its own a few times a day, and needs no verdict.
+  ModeLimited
 }
 
 /// The word `projects.set_mode` takes for a mode.
@@ -526,10 +529,11 @@ pub fn mode_word(mode: RuleMode) -> String {
     ModeOff -> "off"
     ModeObserve -> "observe"
     ModeAuto -> "auto"
+    ModeLimited -> "limited"
   }
 }
 
-/// Reads a mode word typed on a command line. Only the three words the
+/// Reads a mode word typed on a command line. Only the four words the
 /// protocol takes are modes; anything else is none and is refused before a
 /// request is made.
 ///
@@ -544,6 +548,7 @@ pub fn parse_mode(word: String) -> Result(RuleMode, Nil) {
     "off" -> Ok(ModeOff)
     "observe" -> Ok(ModeObserve)
     "auto" -> Ok(ModeAuto)
+    "limited" -> Ok(ModeLimited)
     _ -> Error(Nil)
   }
 }

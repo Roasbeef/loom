@@ -418,7 +418,8 @@ fn build(context: Context, note: Note) -> Arrival {
   let thread = model.github_thread(note.number)
   let body = bounded(note.text)
   let sender = sender_of(context, note.login)
-  let matched = project_sources.matching(context.rules, "github", sender, body)
+  let matched =
+    project_sources.matching(context.rules, "github", sender, note.login, body)
   let generation = result.unwrap(dict.get(context.generations, thread.value), 0)
 
   // A text addresses the agent when it holds the exact `@account` token.
@@ -831,8 +832,10 @@ pub fn failure_arrival(
     <> " at commit "
     <> string.slice(failure.commit, 0, 12)
     <> "."
+
+  // Nobody wrote it, so a rule that is for named senders never applies.
   let matched =
-    project_sources.matching(context.rules, "github", model.CiFailure, body)
+    project_sources.matching(context.rules, "github", model.CiFailure, "", body)
   let generation = result.unwrap(dict.get(context.generations, thread.value), 0)
   let trigger =
     model.Trigger(

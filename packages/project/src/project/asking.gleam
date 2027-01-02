@@ -20,11 +20,13 @@
 ////   was settled may be answered later only while a post of the owner's is there,
 ////   because the owner has then just said something: "I need to check with them"
 ////   gets its second half that way, and the router cannot write to a settled
-////   thread of its own accord.
+////   thread of its own accord. One that became work is answered when the router is
+////   told that the work came to rest, once each time (`news.askers`).
 ////
 //// ## Flow
 ////
-//// `may_answer` → `invited`, `room_left`; `owner_has_the_floor`
+//// `may_answer` → `invited`, `room_left`; `overheard`, `heard_from`;
+//// `owner_has_the_floor`
 
 import gleam/bool
 import gleam/dict
@@ -32,8 +34,9 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import project/event.{type Refusal}
+import project/gate
 import project/model.{type Trigger, type TriggerId}
-import project/state.{type State}
+import project/state.{type State, type TriggerRecord}
 
 /// The most answers a thread takes to messages of agents since a person last
 /// wrote there. It is enough for a question, a follow-up and a correction.
@@ -83,7 +86,69 @@ pub fn invited(trigger: Trigger) -> Bool {
     | model.AnswersAllowed, model.Addressed, model.Unlisted
     | model.AnswersAllowed, model.Unaddressed, _
     | model.AnswersWithheld, _, _
+    | model.Overheard, _, _
     -> False
+
+    // Chiming in is for what the owner asked to have read, and only a listed
+    // person's is read. An agent's chatter would feed the next agent's.
+    model.OverheardMayAnswer, model.Unaddressed, model.Person -> True
+    model.OverheardMayAnswer, _, _ -> False
+  }
+}
+
+/// Whether the router reads this message although nobody said it to the agent.
+/// Leaving such a message alone is a decision, so it is never offered twice and
+/// never waits for a person. A follow-up on the sender's own ticket is explicit
+/// work and not overheard, whatever its mark.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> False for a message that was addressed to the agent
+/// ```
+pub fn overheard(stored: TriggerRecord) -> Bool {
+  let inputs = stored.trigger.inputs
+
+  // The source's mark, on a message that was not said to the agent.
+  let marked = case inputs.answers, inputs.addressing {
+    model.Overheard, model.Unaddressed
+    | model.OverheardMayAnswer, model.Unaddressed
+    -> True
+    model.Overheard, model.Addressed
+    | model.OverheardMayAnswer, model.Addressed
+    | model.AnswersWithheld, _
+    | model.AnswersAllowed, _
+    -> False
+  }
+
+  // What the gate let through as explicit is somebody's request.
+  case stored.admission {
+    gate.Admitted(model.Inferred, _, _) -> marked
+    gate.Admitted(model.Explicit, _, _) | gate.NotAdmitted(_) -> False
+  }
+}
+
+/// A message of a listed sender that the router has been shown, which a note of
+/// what others said may rest on. The owner's posts have `direct.cited`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> Error(NotOffered(id)) for a message that is still in the queue
+/// ```
+pub fn heard_from(
+  current: State,
+  id: TriggerId,
+) -> Result(TriggerRecord, Refusal) {
+  use stored <- result.try(state.record(current, id))
+  let shown = state.offer_count(current, id) > 0
+
+  // A stranger's message gets no line in any later turn, even one a rule let in.
+  case stored.trigger.inputs.sender, shown {
+    model.Person, True | model.ListedBot, True -> Ok(stored)
+    model.Person, False | model.ListedBot, False -> Error(event.NotOffered(id))
+    model.Owner, _ | model.CiFailure, _ | model.Unlisted, _ ->
+      Error(event.NotTheOwnersPost(id))
   }
 }
 

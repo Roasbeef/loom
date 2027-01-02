@@ -761,13 +761,14 @@ fn governed(
   }
 }
 
-/// The three words of a mode, or the sentence that lists them.
+/// The four words of a mode, or the sentence that lists them.
 fn mode_of(word: String) -> Result(project_model.Mode, String) {
   case word {
     "off" -> Ok(project_model.Off)
     "observe" -> Ok(project_model.Observe)
     "auto" -> Ok(project_model.Auto)
-    _ -> Error("a mode is off, observe or auto")
+    "limited" -> Ok(project_model.Limited)
+    _ -> Error("a mode is off, observe, auto or limited")
   }
 }
 

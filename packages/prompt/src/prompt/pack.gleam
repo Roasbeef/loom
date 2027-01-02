@@ -1094,8 +1094,16 @@ fn take_name(
   }
 }
 
-/// Collapses trailing whitespace and repeated blank lines in rendered text.
-fn tidy(text: String) -> String {
+/// Collapses trailing whitespace and repeated blank lines in rendered text. It is
+/// the last step of every render, so a caller that looks for a block of its own in
+/// a rendered prompt has to tidy the block first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert pack.tidy("one  \n\n\ntwo\n") == "one\n\ntwo"
+/// ```
+pub fn tidy(text: String) -> String {
   string.split(text, on: "\n")
   |> list.fold([], fn(kept, line) {
     let trimmed = string.trim_end(line)

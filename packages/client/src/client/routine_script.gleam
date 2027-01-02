@@ -9,6 +9,12 @@
 //// model. Asked what to do next, it answers with the approved program as one
 //// `code_mode` call, and once the call has its result it ends the turn.
 ////
+//// A routine in a directory of this machine finds `run.json` there, because the
+//// daemon wrote it. On another machine nobody but the session can write, so the
+//// run's message carries the text and the strand saves it first, with one
+//// `fs_write` call (protocol-change/172). The text is read back from the message
+//// and not from memory, so a session that returns after a crash writes the same.
+////
 //// ## Which requests it answers
 ////
 //// A session has one provider for every strand, and the agents a program starts
@@ -50,6 +56,7 @@ import machine/strand.{ModelIdentity}
 import provider/stream
 import runtime/effects
 import tools/codemode as codemode_tool
+import tools/project.{type ProgramEnd} as tools
 
 /// The name of the source a run's message and what it says arrive under.
 pub const source = "routine"
@@ -64,8 +71,9 @@ pub type Script {
     routine: String,
     /// The program the owner approved.
     program: Program,
-    /// Tells the project how a run went. It must not wait.
-    finished: fn(Int, Outcome) -> Nil,
+    /// Tells the project how a run went, and what its call showed. It must not
+    /// wait.
+    finished: fn(Int, Outcome, ProgramEnd) -> Nil,
     /// The clock the answers are stamped with, in Unix milliseconds.
     now_ms: fn() -> Int,
   )
@@ -73,6 +81,14 @@ pub type Script {
 
 /// What the strand does next.
 pub type Step {
+  /// Save the facts of this run where the program reads them.
+  Write(
+    /// The run.
+    run: Int,
+    /// The text of `run.json`.
+    facts: String,
+  )
+
   /// Run the program for this run.
   Call(
     /// The run.
@@ -101,6 +117,25 @@ pub type Step {
 /// ```
 pub fn trigger_of(routine: String, run: Int) -> String {
   "routine-" <> routine <> "-" <> int.to_string(run)
+}
+
+/// The text of the message that starts a run. Its first line is for whoever reads
+/// the transcript. What follows is the `run.json` that the session has to save, for
+/// a routine whose directory this machine can't write to.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert routine_script.opening(3, option.None) == "Run 3 of this routine."
+/// ```
+pub fn opening(run: Int, facts: Option(String)) -> String {
+  let line = "Run " <> int.to_string(run) <> " of this routine."
+
+  // A routine here finds its facts in its directory and needs none in the message.
+  case facts {
+    None -> line
+    Some(text) -> line <> "\n" <> text
+  }
 }
 
 /// Whether a program can be read at all and names no foreign code, which is what
@@ -200,9 +235,10 @@ fn answer(script: Script, spec: effects.RequestSpec) -> stream.StreamHandle {
   // The project hears of the end before the session does, so that a session that
   // stops as soon as it is idle has already reported.
   let answer = case step {
+    Write(run:, facts:) -> saving(script, run, facts)
     Call(run:) -> calling(script, run)
     Close(run:, outcome:) -> {
-      script.finished(run, outcome)
+      script.finished(run, outcome, shown(run, spec))
       ending(script, closing_line(run, outcome))
     }
     Decline ->
@@ -251,12 +287,60 @@ pub fn next_step(routine: String, context: List(AgentMessage)) -> Step {
         Error(Nil) ->
           case
             list.find(newest_first, is_from_somebody)
-            |> result.try(run_of(routine, _))
+            |> result.try(fn(found) {
+              run_of(routine, found) |> result.replace(found)
+            })
           {
-            Ok(_) -> Call(run:)
+            Ok(started) -> first_or_next(run, facts_of(started), newest_first)
             Error(Nil) -> Decline
           }
       }
+  }
+}
+
+/// The call a run is at: its facts are saved before its program is called. A
+/// program that read the facts of the run before would count from the wrong time,
+/// so facts that can't be saved end the run.
+fn first_or_next(
+  run: Int,
+  facts: Option(String),
+  newest_first: List(AgentMessage),
+) -> Step {
+  case facts {
+    None -> Call(run:)
+    Some(facts) ->
+      case list.find_map(newest_first, saved(run, _)) {
+        Error(Nil) -> Write(run:, facts:)
+        Ok(Ok(Nil)) -> Call(run:)
+        Ok(Error(why)) ->
+          Close(run:, outcome: failed("run.json can't be written: " <> why))
+      }
+  }
+}
+
+/// The facts that came with a run's message, which are all but its first line.
+fn facts_of(started: AgentMessage) -> Option(String) {
+  // A run's message is one piece of text, and anything else carries no facts.
+  let text = case started {
+    message.UserMessage(content: [message.UserText(text:, ..), ..], ..) -> text
+    _ -> ""
+  }
+
+  string.split_once(text, "\n")
+  |> result.map(fn(halves) { halves.1 })
+  |> option.from_result
+}
+
+/// How saving a run's facts went, if this message is the result of that call.
+fn saved(run: Int, each: AgentMessage) -> Result(Result(Nil, String), Nil) {
+  case each {
+    message.ToolResultMessage(tool_call_id:, content:, is_error:, ..) ->
+      case tool_call_id == facts_id(run), is_error {
+        True, False -> Ok(Ok(Nil))
+        True, True -> Ok(Error(text_of(content)))
+        False, _ -> Error(Nil)
+      }
+    _ -> Error(Nil)
   }
 }
 
@@ -304,6 +388,70 @@ fn result_of(run: Int, each: AgentMessage) -> Result(Outcome, Nil) {
         False -> Error(Nil)
       }
     _ -> Error(Nil)
+  }
+}
+
+/// What a run's `code_mode` call showed, whole up to `max_shown_chars`. A routine is
+/// judged by its `Outcome`. Somebody who waits for the program itself, which a
+/// project's router does, needs the compiler's words and any kind of value.
+fn shown(run: Int, spec: effects.RequestSpec) -> ProgramEnd {
+  // Only a generation carries the conversation.
+  let context = case spec {
+    effects.GenerationRequest(context:, ..) -> context
+    effects.PollRequest(..) | effects.SummaryRequest(..) -> []
+  }
+
+  list.find_map(list.reverse(context), end_of(run, _))
+  |> result.unwrap(tools.Broke("the program did not start"))
+}
+
+/// How a run ended, if this message is the result of its call or of saving its
+/// facts.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // routine_script.end_of(1, result) == Ok(tools.Reported("42"))
+/// ```
+@internal
+pub fn end_of(run: Int, each: AgentMessage) -> Result(ProgramEnd, Nil) {
+  // Only the two calls of this run say how it ended.
+  case each {
+    message.ToolResultMessage(tool_call_id:, content:, details:, ..) -> {
+      let text = cut(text_of(content))
+
+      // Only a program that completed has reported anything. A call that saved the
+      // facts is never the newest result of a run whose program was called.
+      case tool_call_id == call_id(run), completed(details) {
+        True, True -> Ok(tools.Reported(text))
+        True, False -> Ok(tools.Broke(text))
+        False, _ ->
+          case tool_call_id == facts_id(run) {
+            True -> Ok(tools.Broke(text))
+            False -> Error(Nil)
+          }
+      }
+    }
+    _ -> Error(Nil)
+  }
+}
+
+/// Whether a `code_mode` result says that its program came to its own end.
+fn completed(details: Option(JsonValue)) -> Bool {
+  case details {
+    Some(json.Object(fields)) ->
+      list.key_find(fields, "status") == Ok(json.String("completed"))
+    Some(_) | None -> False
+  }
+}
+
+/// The most characters of a program's result that its caller is given.
+const max_shown_chars = 16_000
+
+fn cut(text: String) -> String {
+  case string.drop_start(text, max_shown_chars) {
+    "" -> text
+    _ -> string.slice(text, 0, max_shown_chars) <> "\n[cut here]"
   }
 }
 
@@ -388,6 +536,30 @@ fn failed(why: String) -> Outcome {
 
 fn call_id(run: Int) -> String {
   "routine-run-" <> int.to_string(run)
+}
+
+fn facts_id(run: Int) -> String {
+  "routine-facts-" <> int.to_string(run)
+}
+
+/// The answer that saves `run.json` in the directory the program starts in.
+fn saving(script: Script, run: Int, facts: String) -> AgentMessage {
+  assistant(
+    script,
+    [
+      message.AssistantToolCall(call: message.ToolCall(
+        id: facts_id(run),
+        name: "fs_write",
+        arguments: json.Object([
+          #("path", json.String("run.json")),
+          #("content", json.String(facts)),
+        ]),
+        thought_signature: None,
+        namespace: None,
+      )),
+    ],
+    message.ToolUse,
+  )
 }
 
 /// The answer that runs the program. The source goes in whole, so what ran is in

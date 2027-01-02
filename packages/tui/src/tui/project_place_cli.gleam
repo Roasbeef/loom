@@ -616,14 +616,20 @@ fn lookup_lines(body: json.JsonValue) -> List(String) {
   })
 }
 
-/// The router's notes, each with the owner's words it rests on.
+/// The router's notes, each with the words it rests on.
 fn note_lines(notes: List(notebook.Note)) -> List(String) {
   use <- bool.guard(when: notes == [], return: ["the router keeps no notes"])
   list.flat_map(notes, fn(note) {
     list.flatten([
       [text_hygiene.single_line(note.id) <> ":"],
       indented(note.text),
-      indented("you wrote: " <> note.said),
+      indented(
+        case note.from {
+          None -> "you wrote: "
+          Some(sender) -> sender <> " wrote: "
+        }
+        <> note.said,
+      ),
     ])
   })
 }
