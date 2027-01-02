@@ -65,7 +65,7 @@ pub fn role_to_string(role: Role) -> String {
 }
 
 /// How much extended reasoning the request asks for. Adapters translate
-/// the level into their provider's dialect (a thinking token budget for
+/// the level into their provider's dialect (an effort or a token budget for
 /// the Anthropic Messages API, `reasoning_effort` for OpenAI-compatible
 /// APIs); `ThinkingOff` sends no reasoning configuration at all.
 pub type ThinkingLevel {
