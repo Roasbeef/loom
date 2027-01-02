@@ -284,21 +284,34 @@ fn news_json(news: state.News) -> Json {
   json.object([
     #("waiting", names(news.waiting)),
     #("telling", names(news.telling)),
+    #("reported", json.array(news.reported, trigger_name)),
     #("told_ms", json.array(news.told_ms, json.int)),
     #("said_ms", json.array(news.said_ms, json.int)),
     #("asking", json.nullable(news.asking, trigger_name)),
   ])
 }
 
-/// Reads what `news_json` wrote. No field may be missing, because the limits on
-/// wakes are counted from them.
+/// Reads what `news_json` wrote. The limits on wakes are counted from the fields,
+/// so none may be missing but `reported`, which older snapshots do not have.
 fn news_decoder() -> Decoder(state.News) {
   use waiting <- decode.field("waiting", decode.list(ticket_name()))
   use telling <- decode.field("telling", decode.list(ticket_name()))
+  use reported <- decode.optional_field(
+    "reported",
+    [],
+    decode.list(trigger_name_decoder()),
+  )
   use told_ms <- decode.field("told_ms", decode.list(decode.int))
   use said_ms <- decode.field("said_ms", decode.list(decode.int))
   use asking <- decode.field("asking", decode.optional(trigger_name_decoder()))
-  decode.success(state.News(waiting:, telling:, told_ms:, said_ms:, asking:))
+  decode.success(state.News(
+    waiting:,
+    telling:,
+    reported:,
+    told_ms:,
+    said_ms:,
+    asking:,
+  ))
 }
 
 // --- triggers -----------------------------------------------------------------
@@ -1275,6 +1288,7 @@ const refusals: List(#(String, gate.AcceptRefusal)) = [
   #("no_matching_rule", gate.NoMatchingRule),
   #("mode_is_off", gate.ModeIsOff),
   #("no_current_verdict", gate.NoCurrentVerdict),
+  #("enough_today", gate.EnoughToday),
 ]
 
 const receptions: List(#(String, model.Reception)) = [
@@ -1296,6 +1310,7 @@ const modes: List(#(String, model.Mode)) = [
   #("off", model.Off),
   #("observe", model.Observe),
   #("auto", model.Auto),
+  #("limited", model.Limited),
 ]
 
 const verdict_outcomes: List(#(String, model.VerdictOutcome)) = [

@@ -110,6 +110,18 @@ pub type Content {
   CommittedOnly
 }
 
+/// What a session's tree may hold when a state is put into it
+/// (protocol-change/172).
+pub type Ground {
+  /// Nothing but the last checkout. A tree with any change in it is refused,
+  /// because nobody has said whose the change is.
+  CleanGround
+
+  /// Files the session added in earlier turns, which stay. The repository's own
+  /// files are set to the state's, whatever the session did to them.
+  KeptGround
+}
+
 /// What a bundle file says about itself before its pack begins.
 pub type Header {
   Header(

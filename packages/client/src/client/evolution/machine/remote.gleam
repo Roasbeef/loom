@@ -259,6 +259,7 @@ fn refused(refusal: protocol.Refusal) -> store.Refusal {
     | protocol.ScopeNotOpen
     | protocol.ScopeClosing
     | protocol.UncleanClose(..)
+    | protocol.Detached(..)
     | protocol.CapacityExhausted(..)
     | protocol.BudgetExhausted(..)
     | protocol.VersionMismatch(..)

@@ -250,6 +250,11 @@ fn to_json(incoming: Event) -> Json {
         ticket_field(ticket),
         #("check", check_json(finished)),
       ])
+    event.PublishedUnchecked(ticket, commit) ->
+      tagged("published_unchecked", [
+        ticket_field(ticket),
+        #("commit", json.string(commit.value)),
+      ])
     event.PersonPublished(ticket, by, commit) ->
       tagged("person_published", [
         ticket_field(ticket),
@@ -531,6 +536,11 @@ fn person_decoder(tag: String) -> Decoder(Event) {
       use finished <- decode.field("check", check_decoder())
       decode.success(event.CheckFinished(ticket, finished))
     }
+    "published_unchecked" -> {
+      use ticket <- decode.field("ticket", ticket_id())
+      use commit <- decode.field("commit", commit_id())
+      decode.success(event.PublishedUnchecked(ticket, commit))
+    }
     "person_published" -> {
       use ticket <- decode.field("ticket", ticket_id())
       use by <- decode.field("by", principal())
@@ -634,6 +644,10 @@ fn inputs_json(inputs: Inputs) -> Json {
     model.AnswersWithheld -> json.object(read)
     model.AnswersAllowed ->
       json.object(list.append(read, [#("answers", json.string("allowed"))]))
+    model.Overheard ->
+      json.object(list.append(read, [#("answers", json.string("overheard"))]))
+    model.OverheardMayAnswer ->
+      json.object(list.append(read, [#("answers", json.string("chime_in"))]))
   }
 }
 
@@ -654,7 +668,11 @@ fn inputs_decoder() -> Decoder(Inputs) {
     "answers",
     model.AnswersWithheld,
     word_decoder(
-      [#("allowed", model.AnswersAllowed)],
+      [
+        #("allowed", model.AnswersAllowed),
+        #("overheard", model.Overheard),
+        #("chime_in", model.OverheardMayAnswer),
+      ],
       model.AnswersWithheld,
       "Answers",
     ),
@@ -1354,6 +1372,7 @@ const modes: List(#(String, model.Mode)) = [
   #("off", model.Off),
   #("observe", model.Observe),
   #("auto", model.Auto),
+  #("limited", model.Limited),
 ]
 
 const verdicts: List(#(String, model.VerdictOutcome)) = [

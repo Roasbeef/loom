@@ -438,7 +438,8 @@ pub type Strength {
   /// A person asked, and the request works in every mode.
   Explicit
 
-  /// The system inferred the work; it needs `Auto`, a rule and a verdict.
+  /// The system inferred the work; it needs a rule, and `Auto` with a verdict or
+  /// `Limited` with room in the day.
   Inferred
 }
 
@@ -498,6 +499,15 @@ pub type Answers {
   /// The owner said what the project may tell the listed senders of this source,
   /// and this message is one of theirs, said to the agent.
   AnswersAllowed
+
+  /// A listed sender said it where the agent can hear and not to the agent, and
+  /// the owner asked for such messages to be read (protocol-change/175). The
+  /// router may keep a note of it or leave it. It answers nobody.
+  Overheard
+
+  /// As `Overheard`, at a source with words on what may be told. The router may
+  /// also chime in.
+  OverheardMayAnswer
 }
 
 /// What a source says about a message. The gate reads the first three to decide
@@ -984,6 +994,11 @@ pub type Mode {
 
   /// Inferred work from the pair may be accepted. Needs a current verdict.
   Auto
+
+  /// Inferred work from the pair may be accepted without a verdict, a few times a
+  /// day (`gate.max_limited_a_day`). The owner takes the bound in place of the
+  /// measurement (protocol-change/169).
+  Limited
 }
 
 /// What a recorded verdict found.

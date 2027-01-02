@@ -169,6 +169,25 @@ pub fn the_replies_key_takes_two_words_and_holds_by_default_test() {
   assert result.is_error(overrides.parse(overrides.RepliesKey, []))
 }
 
+// Local work is on unless the file refuses it, and a file that refuses it can't
+// also name a command to run here.
+pub fn local_work_is_the_files_and_excludes_its_commands_test() {
+  let read = fn(text) {
+    let assert Ok(document) = tom.parse("[project]\n" <> text)
+      as "the table parses"
+    project_settings.from_document(document)
+    |> result.map(fn(settings) { settings.local_work })
+  }
+  assert read("") == Ok(project_settings.LocalWorkAllowed)
+  assert read("local_work = \"allowed\"\ncheck = \"make\"")
+    == Ok(project_settings.LocalWorkAllowed)
+  assert read("local_work = \"refused\"")
+    == Ok(project_settings.LocalWorkRefused)
+  assert result.is_error(read("local_work = \"refused\"\ncheck = \"make\""))
+  assert result.is_error(read("local_work = \"refused\"\nsetup = \"make\""))
+  assert result.is_error(read("local_work = false"))
+}
+
 pub fn the_number_of_reminders_is_the_files_and_bounded_test() {
   let read = fn(text) {
     let assert Ok(document) = tom.parse("[project]\n" <> text)

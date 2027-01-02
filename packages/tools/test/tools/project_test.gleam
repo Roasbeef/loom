@@ -14,6 +14,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import project/model
+import tools/codemode
 import tools/directory_access
 import tools/project
 import tools/tool.{type Ctx}
@@ -28,6 +29,7 @@ type Asked {
   Noted(project.NoteAct)
   Proposed(project.SettingChange)
   Routine(project.RoutineAct)
+  Programmed(project.ProgramWanted)
 }
 
 fn seam(asked: Subject(Asked)) -> project.Projects {
@@ -75,6 +77,10 @@ fn seam(asked: Subject(Asked)) -> project.Projects {
       }
     },
     react: fn(_, _) { Ok(Nil) },
+    program: fn(_, wanted) {
+      process.send(asked, Programmed(wanted))
+      Ok(project.Reported("42"))
+    },
   )
 }
 
@@ -564,4 +570,71 @@ pub fn a_routine_is_proposed_with_what_it_may_do_test() {
       ]),
     )
     == #(False, Ok(Routine(project.WithdrawRoutine("c-1"))))
+}
+
+// --- the router's programs ------------------------------------------------------
+
+fn program_call(
+  end: project.ProgramEnd,
+  args: List(#(String, json.JsonValue)),
+) -> #(tool.ToolOutcome, Result(project.ProgramWanted, Nil)) {
+  let asked = process.new_subject()
+  let offer =
+    codemode.SeamOffer(
+      seam: codemode.WorkspaceSeam,
+      allowed_imports: ["cap/fs", "cap/report"],
+      serviced_caps: [],
+      extra_surfaces: [],
+    )
+  let bounds =
+    project.ProgramBounds(
+      default_within_ms: 120_000,
+      max_within_ms: 300_000,
+      max_source_bytes: 100,
+    )
+  let made =
+    project.program_tool(codemode.one_seam(offer), bounds, fn(_, wanted) {
+      process.send(asked, wanted)
+      Ok(end)
+    })
+
+  // A host runs `code_mode` in the caller's own session, by that name alone.
+  assert made.name != codemode.tool_name
+  assert string.contains(made.description, "cap/fs")
+  assert !string.contains(made.description, "cap/net")
+  #(made.run(a_ctx(), json.Object(args)), process.receive(asked, 0))
+}
+
+pub fn a_program_is_bounded_and_its_end_is_the_outcome_test() {
+  let source = #("program", json.String("pub fn main() { Nil }"))
+  let #(outcome, wanted) = program_call(project.Reported("42"), [source])
+  assert !outcome.is_error
+  assert wanted
+    == Ok(project.ProgramWanted("pub fn main() { Nil }", within_ms: 120_000))
+
+  // A long time is brought down, and a program that broke is a failed call.
+  let #(outcome, wanted) =
+    program_call(project.Broke("line 3"), [
+      source,
+      #("within_ms", json.Int(9_000_000)),
+    ])
+  assert outcome.is_error
+  assert wanted
+    == Ok(project.ProgramWanted("pub fn main() { Nil }", within_ms: 300_000))
+
+  // One that is too long, or missing, reaches nobody.
+  let long = #("program", json.String(string.repeat("a", 101)))
+  let #(outcome, wanted) = program_call(project.Reported(""), [long])
+  assert outcome.is_error && wanted == Error(Nil)
+  let #(outcome, wanted) = program_call(project.Reported(""), [])
+  assert outcome.is_error && wanted == Error(Nil)
+
+  // A module that it may use can be read without running anything.
+  let about = fn(name) {
+    program_call(project.Reported(""), [#("module", json.String(name))])
+  }
+  let #(outcome, wanted) = about("cap/fs")
+  assert !outcome.is_error && wanted == Error(Nil)
+  let #(outcome, wanted) = about("cap/net")
+  assert outcome.is_error && wanted == Error(Nil)
 }

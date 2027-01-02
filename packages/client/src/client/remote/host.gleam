@@ -172,6 +172,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor as otp_actor
 import gleam/otp/static_supervisor as sup
 import gleam/result
+import gleam/set.{type Set}
 import gleam/string
 import runtime/effects.{type ToolOutcome, type ToolRun, ToolFailed}
 import storage/exec_ledger
@@ -274,7 +275,7 @@ pub type Capturing {
     capture: fn(state_object.Basis, state_object.Content) ->
       Result(Option(state_object.State), String),
     /// Applies a state of the node's store in the workspace.
-    apply: fn(state_object.State) -> Result(String, String),
+    apply: fn(state_object.State, state_object.Ground) -> Result(String, String),
   )
 }
 
@@ -538,6 +539,11 @@ type State(census) {
     next_job: Int,
     inbox: Subject(Event(census)),
     census: Option(census),
+    /// The sessions whose orchestrator detached while calls were running, until
+    /// it attaches again. Their waiters' deaths cancel nothing and a `Close`
+    /// is refused. A restarted executor has no running calls, so the set needs
+    /// no place in the ledger.
+    detached: Set(String),
   )
 }
 
@@ -655,6 +661,7 @@ fn initialise(
       applying: dict.new(),
       inbox:,
       census: None,
+      detached: set.new(),
     )
   actor.initialised(state)
   |> actor.selecting(selector_for(state))
@@ -777,6 +784,8 @@ fn handle_peer(
       let _acked = exec_ledger.ack(state.ledger, to_ledger(key))
       state
     }
+    protocol.Detach(session:, incarnation:, token:, reply:) ->
+      detach(state, session, Writer(incarnation:, token:), reply)
     protocol.Close(session:, workspace:, incarnation:, reply:) ->
       close(state, session, workspace, incarnation, reply)
     protocol.EvolutionEvaluate(
@@ -926,8 +935,22 @@ fn handle_peer(
         content,
         reply,
       )
-    protocol.StateApply(session:, incarnation:, token:, state: wanted, reply:) ->
-      apply_state(state, session, Writer(incarnation:, token:), wanted, reply)
+    protocol.StateApply(
+      session:,
+      incarnation:,
+      token:,
+      state: wanted,
+      ground:,
+      reply:,
+    ) ->
+      apply_state(
+        state,
+        session,
+        Writer(incarnation:, token:),
+        wanted,
+        ground,
+        reply,
+      )
 
     // The store is the node's, so these three change no scope and carry no
     // fence. Each runs apart from the host, because the last piece of a state is
@@ -993,6 +1016,7 @@ fn apply_state(
   session: String,
   fence: Fence,
   wanted: state_object.State,
+  ground: state_object.Ground,
   reply: Subject(Result(String, Refusal)),
 ) -> State(census) {
   let ready = {
@@ -1009,7 +1033,14 @@ fn apply_state(
       // again while the first checkout is still going, and a second checkout over
       // a tree the first is rewriting would fail on a lock or a dirty tree that
       // the first made, and be reported as the workspace refusing the state.
-      let key = session <> "\n" <> wanted.hash
+      let key =
+        session
+        <> "\n"
+        <> wanted.hash
+        <> case ground {
+          state_object.CleanGround -> ""
+          state_object.KeptGround -> "\nkept"
+        }
 
       // A run for this state and scope is going, or this request starts it.
       case dict.get(state.applying, key) {
@@ -1020,7 +1051,7 @@ fn apply_state(
           )
         Error(Nil) -> {
           reported(state.inbox, key, fn() {
-            capturing.apply(wanted)
+            capturing.apply(wanted, ground)
             |> result.map_error(protocol.ExecutorFault)
           })
           State(..state, applying: dict.insert(state.applying, key, [reply]))
@@ -1296,6 +1327,12 @@ fn attach(
           state
         }
         Ok(bound) -> {
+          // The orchestrator is back, so its waiters and its close count again.
+          let state =
+            State(
+              ..state,
+              detached: set.delete(state.detached, binding.session),
+            )
           let unacked =
             protocol.Unacked(
               terminal: list.map(bound.terminal, from_ledger),
@@ -2404,7 +2441,10 @@ fn waiter_gone(
         State(..state, watches:, live: dict.insert(state.live, key, live))
 
       // This match resolves waiters, cancels_run(reason) before the surrounding protocol step continues.
-      case waiters, cancels_run(reason) {
+      case
+        waiters,
+        cancels_run(reason) && !set.contains(state.detached, key.session)
+      {
         [], True -> cancel_run(state, key, live)
         _, _ -> state
       }
@@ -2461,14 +2501,60 @@ fn close(
 ) -> State(census) {
   // This match resolves dict.get(state.placements, session) before the surrounding protocol step continues.
   // This match resolves dict.get(state.placements, session) before the enclosing validation continues.
-  case dict.get(state.placements, session) {
-    Ok(Building(..)) -> {
+  case
+    set.contains(state.detached, session),
+    dict.get(state.placements, session)
+  {
+    // The orchestrator is on its way out and asked for the calls to be kept, so
+    // the close its teardown sends must not end them.
+    True, _ -> {
+      process.send(
+        reply,
+        Error(protocol.Detached(running_calls(state, session))),
+      )
+      state
+    }
+    False, Ok(Building(..)) -> {
       process.send(reply, Error(protocol.PlaneBuilding))
       state
     }
-    Ok(Ready(..)) | Error(Nil) ->
+    False, Ok(Ready(..)) | False, Error(Nil) ->
       close_scope(state, session, workspace, incarnation, reply)
   }
+}
+
+// --- detach -------------------------------------------------------------------
+
+// Marks a session detached if it has anything running. An idle session is left
+// as it was, so that its close goes on as usual and it holds no scope slot
+// while its orchestrator is away.
+/// Keeps a session's running calls through its orchestrator's restart.
+fn detach(
+  state: State(census),
+  session: String,
+  fence: Fence,
+  reply: Subject(Int),
+) -> State(census) {
+  // A dead runtime's late message must not pin a scope a newer one holds, so
+  // only the current attachment's request counts anything.
+  let running = case fenced(state, session, fence) {
+    Ok(Nil) -> running_calls(state, session)
+    Error(_) -> 0
+  }
+
+  process.send(reply, running)
+
+  // An idle session is not marked, so its close goes on as usual.
+  case running {
+    0 -> state
+    _ -> State(..state, detached: set.insert(state.detached, session))
+  }
+}
+
+/// How many calls and executions of a session are running in this VM.
+fn running_calls(state: State(census), session: String) -> Int {
+  dict.keys(state.live)
+  |> list.count(fn(key) { key.session == session })
 }
 
 // The ledger half of a close, then the plane's: the fence first, so nothing is

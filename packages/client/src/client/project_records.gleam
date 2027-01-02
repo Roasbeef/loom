@@ -455,6 +455,25 @@ pub type Record {
     at_ms: Int,
   )
 
+  /// The router kept what somebody other than the owner said
+  /// (protocol-change/175). It is a record of its own, so that a build that
+  /// knows only the owner's notes refuses the ledger and never reads this one as
+  /// the owner's.
+  NoteHeard(
+    /// The note's id.
+    id: String,
+    /// The router's words.
+    text: String,
+    /// The message.
+    post: String,
+    /// Who sent it, as the source names them.
+    from: String,
+    /// What they wrote, cut to a bound.
+    said: String,
+    /// When, in milliseconds since the epoch.
+    at_ms: Int,
+  )
+
   /// A note was dropped.
   NoteDropped(
     /// The note.
@@ -893,6 +912,16 @@ fn record_json(record: Record) -> Json {
         #("said", json.string(said)),
         #("at_ms", json.int(at_ms)),
       ])
+    NoteHeard(id:, text:, post:, from:, said:, at_ms:) ->
+      json.object([
+        #("host", json.string("note_heard")),
+        #("id", json.string(id)),
+        #("text", json.string(text)),
+        #("post", json.string(post)),
+        #("from", json.string(from)),
+        #("said", json.string(said)),
+        #("at_ms", json.int(at_ms)),
+      ])
     NoteDropped(id:, by:) ->
       json.object([
         #("host", json.string("note_dropped")),
@@ -1229,6 +1258,15 @@ fn host_decoder() -> decode.Decoder(Record) {
       use said <- decode.field("said", decode.string)
       use at_ms <- decode.field("at_ms", decode.int)
       decode.success(NoteKept(id:, text:, post:, said:, at_ms:))
+    }
+    "note_heard" -> {
+      use id <- decode.field("id", decode.string)
+      use text <- decode.field("text", decode.string)
+      use post <- decode.field("post", decode.string)
+      use from <- decode.field("from", decode.string)
+      use said <- decode.field("said", decode.string)
+      use at_ms <- decode.field("at_ms", decode.int)
+      decode.success(NoteHeard(id:, text:, post:, from:, said:, at_ms:))
     }
     "note_dropped" -> {
       use id <- decode.field("id", decode.string)

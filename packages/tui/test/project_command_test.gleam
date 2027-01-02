@@ -164,16 +164,18 @@ pub fn board_flattens_a_title_the_router_wrote_test() {
   assert !string.contains(printed, "\u{1b}")
 }
 
-pub fn mode_parses_the_three_modes_and_refuses_any_other_word_test() {
+pub fn mode_parses_the_four_modes_and_refuses_any_other_word_test() {
   assert tui.launch_project(["mode", "ci", "off"])
     == Ok(tui.ProjectMode("ci", board.ModeOff))
   assert tui.launch_project(["mode", "ci", "observe", "--config", "loom.toml"])
     == Ok(tui.ProjectMode("ci", board.ModeObserve))
   assert tui.launch_project(["mode", "ci", "auto"])
     == Ok(tui.ProjectMode("ci", board.ModeAuto))
+  assert tui.launch_project(["mode", "ci", "limited"])
+    == Ok(tui.ProjectMode("ci", board.ModeLimited))
 
   let assert Error(unknown) = tui.launch_project(["mode", "ci", "on"])
-  assert string.contains(unknown, "off, observe or auto")
+  assert string.contains(unknown, "off, observe, auto or limited")
   let assert Error(missing) = tui.launch_project(["mode", "ci"])
   assert string.contains(missing, "usage: loom project")
 }

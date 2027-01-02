@@ -1331,7 +1331,9 @@ fn capturing_of(
             )
         }
       },
-      apply: fn(state) { applying(capturer, directory, custody, spec, state) },
+      apply: fn(state, ground) {
+        applying(capturer, directory, custody, spec, state, ground)
+      },
     )
   })
 }
@@ -1357,6 +1359,7 @@ fn applying(
   custody: Option(Custody),
   spec: host.AttachSpec,
   state: state_object.State,
+  ground: state_object.Ground,
 ) -> Result(String, String) {
   case custody {
     None ->
@@ -1376,6 +1379,7 @@ fn applying(
         held.repository,
         directory,
         spec.session,
+        ground,
       )
   }
 }

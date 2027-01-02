@@ -157,6 +157,7 @@ import client/project_jail
 import client/project_lookup
 import client/project_lookup_tools
 import client/project_packs
+import client/project_program
 import client/project_routines
 import client/project_scan
 import client/project_standing
@@ -2854,8 +2855,9 @@ pub type Resident {
     /// The fatal roots, named for the log line. Read once, immediately after
     /// publication, by the assembly host that monitors them.
     children: List(#(String, Pid)),
-    /// The tree and session a graceful drain reaches strands through.
-    drain: api.Drain,
+    /// Keeps a remote workspace's running calls when the daemon stops
+    /// (`WorkspacePlane.leave`).
+    leave: fn() -> Nil,
     /// Immutable-record reads without retaining the runtime effect graph.
     result_reader: storage_snapshot.Reader,
   )
@@ -2879,7 +2881,7 @@ pub fn resident(instance: Instance) -> Resident {
     worktree: instance.worktree,
     insights: instance.insights,
     children: instance_children(instance),
-    drain: api.draining(instance.runtime),
+    leave: instance.plane.leave,
     result_reader: instance.runtime.session.snapshot_reader,
   )
 }
@@ -2910,18 +2912,14 @@ pub fn resident_children(resident: Resident) -> List(#(String, Pid)) {
 /// ```
 @internal
 pub fn drain_resident(resident: Resident, within_ms: Int) -> Nil {
-  let deadline = bootstrap.monotonic_time_ms() + int.max(within_ms, 0)
-
-  // The gateway owns the admission fence. Fence and return held input before
-  // aborting, so a terminal hint cannot admit it into a successor during drain.
+  // The gateway owns the admission fence, so held input is returned first.
   hub.drain_held_within(resident.gateway, int.max(within_ms, 0))
 
-  // Cancellation retains the existing durable Aborted path. Socket flushes
-  // and runtime settlement spend the same remaining instance budget.
-  api.drain_within(
-    resident.drain,
-    within_ms: int.max(deadline - bootstrap.monotonic_time_ms(), 0),
-  )
+  // Nothing is aborted. An operation that is running stays open in the store,
+  // as it does when one session is stopped, and resumes when the next daemon
+  // opens the session (protocol-change/176). This must run before the runtime
+  // is closed: closing it kills what waits on the executor's calls.
+  resident.leave()
 }
 
 /// Composes the peer router after the existing per-execution host wrapper.
@@ -4929,6 +4927,21 @@ fn assemble_in(
     None -> half
   }
 
+  // A daemon that stops asks the second machine to keep its calls too.
+  let half = case alongside {
+    Some(#(holder, _)) -> {
+      let own = half.plane.leave
+      Half(
+        ..half,
+        plane: workspace_plane.WorkspacePlane(..half.plane, leave: fn() {
+          own()
+          also_machine.leave(holder)
+        }),
+      )
+    }
+    None -> half
+  }
+
   let plane = half.plane
   let broker_actor = plane.broker
   let blob_root = half.blob_root
@@ -5278,6 +5291,10 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
+    |> list.append(
+      program_tools(settings.project)
+      |> contributions.deactivate(settings.deactivated_tools),
+    )
     |> list.append(lookup_tools(settings.project, mcp_layer, logger))
     |> list.append(
       file_tools(settings.project_files, settings.project)
@@ -7595,7 +7612,8 @@ fn project_history(
 /// `project_standing.router_builtins` and gains its project
 /// tools. Everything else goes, which removes `bash`, `code_mode` and every
 /// extension at the source: a tool that was never registered cannot be
-/// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the
+/// activated, called, or reached by a capability. Its `run_program` runs in
+/// another session (`client/project_program`). A worker keeps the rest and loses the peer tools and the
 /// `agent_*` tools, because it talks to the project through its report and to
 /// nothing else, and gains its two project tools. A routine keeps the built-ins
 /// that its approval names and gains nothing.
@@ -7647,6 +7665,25 @@ fn project_shaped(
   }
 }
 
+/// The tool a router runs programs with (protocol-change/173). It is added after the
+/// registry is shaped, so that the owner can deactivate it by name.
+fn program_tools(
+  project: Option(project_standing.Seat),
+) -> List(contributions.Contribution) {
+  case project {
+    Some(project_standing.Seat(standing: project_standing.Router(..), seam:, ..)) -> [
+      contributions.Contribution(contributions.BuiltIn, [
+        project_tools.program_tool(
+          project_program.seams(),
+          project_program.bounds(),
+          seam.program,
+        ),
+      ]),
+    ]
+    Some(project_standing.Seat(..)) | None -> []
+  }
+}
+
 /// The tools over the project's shared files, which are fewer for its router. They
 /// are added after the registry is shaped, because a router's shape drops whatever
 /// it does not name.
@@ -7694,9 +7731,12 @@ fn built_in_named(
 /// and which would otherwise keep the powers of the build that made it for as
 /// long as its project lives.
 ///
-/// The pinned pack's version is the test. A router whose pack is this build's,
-/// one whose prompt an operator fixed, and every other session are left alone.
-/// An older one gets the registered tools and loses its pinned prompt in one
+/// The pinned pack's version is the first test, and the owner's instructions for
+/// the project are the second: the pinned prompt must hold the block that a render
+/// would put there now. They are compared as text, so a router pinned before this
+/// rule is held to it too. A router that passes both, one whose prompt an operator
+/// fixed, and every other session are left alone.
+/// Any other gets the registered tools and loses its pinned prompt in one
 /// write, and the render that follows pins the new words. A crash before that
 /// pin leaves a session with no prompt pinned, which renders again.
 fn renew_router(
@@ -7707,11 +7747,19 @@ fn renew_router(
 ) -> Result(Nil, String) {
   use <- bool.guard(when: !is_router(settings.project), return: Ok(Nil))
   use pinned <- result.try(system_prompt.pinned_version_in(opened))
+  use words <- result.try(system_prompt.pinned_in(opened))
+  let instructed =
+    option.map(words, system_prompt.carries_project(
+      _,
+      settings.project_instructions,
+    ))
+    |> option.unwrap(True)
 
   // The first open has no version, and neither has an operator's own prompt.
   case pinned {
     None -> Ok(Nil)
-    Some(version) if version == project_packs.router_version -> Ok(Nil)
+    Some(version) if version == project_packs.router_version && instructed ->
+      Ok(Nil)
     Some(version) -> {
       log.info(logger, "project.router_renewed", [
         field.text(key: "from", value: version),
@@ -7791,7 +7839,8 @@ fn lookup_tools(
 
 /// Brings the lookup tools of a router's strand in line with those registered. The
 /// strand's list is written when the router is first opened, and the owner may name
-/// a tool, drop one, or accept a changed one, any time after that. The router's own
+/// a tool, drop one, or accept a changed one, any time after that. So may they turn
+/// `run_program` on again. The router's own
 /// tools are left as they are, even one that this open did not register, such as
 /// `request_machine` while there is no other machine: it may be back at the next.
 fn refit_lookups(
@@ -7823,7 +7872,10 @@ fn refit_lookups(
           list.contains(registered, name) || list.contains(own, name)
         })
       let named =
-        list.filter(lookup_names(project), list.contains(registered, _))
+        list.filter(
+          [project_tools.program_tool_name, ..lookup_names(project)],
+          list.contains(registered, _),
+        )
       let wanted = list.unique(list.append(kept, named))
 
       // Most opens find nothing to change.
@@ -8323,6 +8375,11 @@ pub fn confinement_of(
     // A router reads its own workspace and nothing past it, here or anywhere.
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)), _ ->
       protocol.WorkspaceOnly
+
+    // The hosts a routine was approved for can't be told to another machine, and
+    // its whole network was never approved (protocol-change/172).
+    Some(project_standing.Seat(standing: project_standing.Routine(..), ..)), _
+    -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkOff -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkFull
     | Some(_), catalog.ToolNetworkProxy(..)

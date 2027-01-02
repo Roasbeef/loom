@@ -524,12 +524,15 @@ The root then runs these steps:
 1. **Close admission.** The root enters `Stopping`. New connections are
    refused, existing control sockets keep read access, and mutations are
    refused.
-2. **Return held input.** The root starts a Weft task with a seven-second
+2. **Return held input and detach.** The root starts a Weft task with a seven-second
    deadline that calls `manager.drain_held`. The registry hands back one
    drain callback per resident session, and the task runs them outside the
    registry, all sharing one five-second budget. Each callback
    (`serve.drain_resident`) makes the session's gateway return queued
-   prompts to their submitters, unsent, and then drains the runtime. The
+   prompts to their submitters, unsent, and then asks each workspace on an
+   executor to keep the calls it has running
+   ([protocol-change/176](../../protocol-change/176-a-restart-keeps-running-work.md)).
+   Nothing is aborted: a running operation stays open in the store. The
    callbacks run outside the registry because delivering those returns
    re-authorizes each frame through the registry, which would otherwise
    deadlock.

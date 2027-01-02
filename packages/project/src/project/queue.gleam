@@ -108,17 +108,25 @@ fn consider_inferred(
 ) -> #(State, List(Effect)) {
   let trigger = stored.trigger
   let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-  let pair = state.pair(current, trigger.source, rule)
+  let pair = state.pair(current, trigger.source, rule, trigger.at_ms)
 
   // The gate's view of the pair decides whether an inferred candidate is worth
   // a router turn. One that can't become work is still worth it when the router
   // may answer it, and `route` refuses to do anything else with it.
-  case gate.acceptance(Inferred, pair), asking.may_answer(current, trigger) {
-    Proceed, _ | RecordOnly, _ | Refuse(_), Ok(Nil) ->
+  // So is one the owner asked to have read: a note needs a turn, and a turn is
+  // what the load checks below ration.
+  case
+    gate.acceptance(Inferred, pair),
+    asking.may_answer(current, trigger),
+    asking.overheard(stored)
+  {
+    Proceed, _, _ | RecordOnly, _, _ | Refuse(_), Ok(Nil), _ ->
       consider_load(current, stored, cap)
-    Refuse(_), Error(event.AnsweredEnough(_)) ->
+    Refuse(_), Error(_), True -> consider_load(current, stored, cap)
+    Refuse(_), Error(event.AnsweredEnough(_)), False ->
       hold(current, trigger.id, HeldByAnswers)
-    Refuse(reason), Error(_) -> hold(current, trigger.id, HeldByGate(reason))
+    Refuse(reason), Error(_), False ->
+      hold(current, trigger.id, HeldByGate(reason))
   }
 }
 
@@ -355,7 +363,8 @@ fn eligible(current: State) -> List(TriggerId) {
 /// queue, and the next batch is offered. A candidate that has been offered
 /// `max_offers` times goes to a person instead, as `Unrouted`, whatever its
 /// strength: an explicit trigger is never dropped, and here it is recorded
-/// where the board shows it.
+/// where the board shows it. An overheard message (`asking.overheard`) is the
+/// exception: silence about it settles it as ignored.
 ///
 /// ## Examples
 ///
@@ -369,14 +378,24 @@ pub fn turn_ended(current: State) -> #(State, List(Effect)) {
 
       // A candidate with offers to spare queues again; one without becomes a
       // record for a person.
-      case offers >= max_offers {
-        True ->
+      // Nobody asked anything with an overheard message, so a router that said
+      // nothing about one has decided, and no person has to look at it.
+      let overheard =
+        state.record(acc, id)
+        |> result.map(fn(stored) { asking.overheard(stored) })
+        |> result.unwrap(False)
+
+      // Silence settles an overheard message. Anything else is offered again
+      // until its offers run out.
+      case overheard, offers >= max_offers {
+        True, _ -> state.set_fate(acc, id, Decided(state.Ignored))
+        False, True ->
           state.set_fate(
             acc,
             id,
             Decided(state.Unrouted(state.NoDecision(offers))),
           )
-        False -> append(acc, id)
+        False, False -> append(acc, id)
       }
     })
   offer(state.State(..settled, offered: [], router: RouterIdle))

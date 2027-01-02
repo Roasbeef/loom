@@ -8,6 +8,7 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_handover
 import client/project_overrides
 import client/project_records
 import client/project_settings
@@ -74,6 +75,7 @@ fn rig(name: String) -> Rig {
     )
   let config =
     project_host.Config(
+      unchecked: project_handover.HoldUnchecked,
       project: "p1",
       workspace: "/work/repo",
       router_session: "router-1",
@@ -136,6 +138,9 @@ fn working(rig: Rig, post: String) -> #(model.TicketId, String) {
       }
     })
     as "the worker starts"
+
+  // No wake goes out while a run of the router's is going.
+  project_host.router_run_ended(rig.handle, clock_dial.now(rig.dial))
   #(ticket, session)
 }
 

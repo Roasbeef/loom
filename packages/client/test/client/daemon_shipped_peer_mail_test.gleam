@@ -76,8 +76,9 @@
 //// Sessions here are local, so the daemons run a helper pool and the host has to
 //// enforce a policy. A host whose helper cannot prints `SKIP shipped remote
 //// peer mail: ...` and passes, as the other shipped fixtures do. The messages
-//// wake `b`, whose model URL has nothing listening, so its run fails; the
-//// message is in the transcript before the run starts.
+//// wake `b`, whose model URL has nothing listening and whose daemon allows one
+//// attempt, so its run fails; the message is in the transcript before the run
+//// starts.
 ////
 //// ## Running it
 ////

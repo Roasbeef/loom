@@ -45,6 +45,9 @@ pub type Resting {
     /// What the host's latest check of it came to: `passed`, `failed` or
     /// `unfinished`.
     check: Option(String),
+    /// The ids of the messages that asked for it and that the router may answer
+    /// with what it came to.
+    askers: List(String),
   )
 }
 
@@ -76,6 +79,12 @@ fn line(resting: Resting) -> String {
     None -> ""
   }
 
+  // An id is the host's own, and no text of the message comes with it.
+  let answerable = case resting.askers {
+    [] -> ""
+    [_, ..] as ids -> "\n  You may answer " <> string.join(ids, ", ") <> "."
+  }
+
   "- "
   <> resting.ticket.value
   <> " \""
@@ -84,6 +93,7 @@ fn line(resting: Resting) -> String {
   <> words(resting.stage)
   <> checked
   <> asked
+  <> answerable
 }
 
 /// Where a ticket stands, as a router needs to hear it.
@@ -160,6 +170,36 @@ pub fn answering(start: project_starts.Started, body: String) -> String {
   <> ", which you started: \""
   <> flat(start.title)
   <> "\"]\n\n"
+  <> body
+}
+
+/// A message that nobody said to the agent, headed by a line that says so.
+///
+/// ## Examples
+///
+/// ```gleam
+/// assert string.contains(project_news.overheard("hi"), "not said to you")
+/// ```
+pub fn overheard(body: String) -> String {
+  "This was not said to you, and nobody waits for an answer. Keep a `note` if "
+  <> "it will matter later. Otherwise leave it: saying nothing settles it.\n\n"
+  <> body
+}
+
+/// A message the router is given again, with a first line that says why. A model
+/// that wrote its answer as plain text can't tell that it was never sent, and
+/// writes the same again each time. One that asked what the message means has to
+/// be told that this is no reason to ask twice. The line stands inside the fence, so
+/// a stranger can write one like it, and it gives no permission: `reply` is checked
+/// the same with it as without.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_news.again("How far is the work?")
+/// ```
+pub fn again(body: String) -> String {
+  "[This message was offered to you before, and that turn ended with it unsettled. Anything you wrote outside a tool call reached nobody. If that was your answer, send it now with `reply`. If you have asked about this message, leave it as it is.]\n\n"
   <> body
 }
 

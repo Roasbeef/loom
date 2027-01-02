@@ -183,6 +183,14 @@ import tools/tool
 /// its own policy and never ask, so the refusal of the older version is what
 /// keeps a confined session off it.
 ///
+/// Version 10 added `StateApply.ground`, by which a project's routine gets the
+/// project's newest files and keeps its own (protocol-change/172).
+///
+/// Version 11 added `Detach`, the message by which an orchestrator that is
+/// restarting leaves its running calls in place, and the refusal `Detached`
+/// that a later `Close` of such a scope is answered with
+/// (protocol-change/176).
+///
 /// `Attach` must keep the shape it had in version 2. It is the first
 /// message a peer of any version sends, and the host matches the term it
 /// receives against this module's constructors: an `Attach` of another arity
@@ -191,7 +199,7 @@ import tools/tool
 /// travels in a message sent after the version check has passed, as the MCP
 /// plan does. Every other message may change shape, because a peer of another
 /// version never gets past the attach to send it.
-pub const version = 9
+pub const version = 11
 
 /// The name an execution's ledger row is admitted under, in the column a tool
 /// call's row holds its tool name in. No tool is named this, so a row is known
@@ -293,6 +301,10 @@ pub type Refusal {
 
   /// The executor already holds `limit` scopes that are not cleanly closed.
   CapacityExhausted(limit: Int)
+
+  /// The orchestrator detached from the scope with `running` calls or
+  /// executions in it, so a `Close` changes nothing until it attaches again.
+  Detached(running: Int)
 
   /// The call's result reservation would pass the ledger's byte budget.
   BudgetExhausted(limit: Int)
@@ -766,6 +778,19 @@ pub type HostMessage(census) {
   /// the orchestrator's reconciler, which reads `Unacked.executions`.
   StopExecution(key: Key, incarnation: Int)
 
+  /// The orchestrator is about to stop and will be back. The scope's calls and
+  /// background executions that are still running stay running although the
+  /// processes waiting on them are about to die, and a `Close` is refused
+  /// `Detached` until the next `Attach`. The reply is the number of calls and
+  /// executions left running; zero changes nothing, so the orchestrator closes
+  /// the scope as usual. A request from a dead runtime is answered zero.
+  Detach(
+    session: String,
+    incarnation: Int,
+    token: BitArray,
+    reply: Subject(Int),
+  )
+
   /// Closes the scope and reports how the cleanup ended.
   Close(
     session: String,
@@ -887,9 +912,10 @@ pub type HostMessage(census) {
   /// `StateCapture` is. The executor unpacks the state into the workspace's
   /// repository under `refs/loom/in/<hash8>` and checks out the session's branch
   /// `loom/<session>` at the tip, in the scope's tree. Only a worktree-mode
-  /// workspace takes one. The tree must be one the session has not written yet,
-  /// because the apply replaces its checkout, so the orchestrator asks before
-  /// the session's first turn. A dirty state's snapshot commit is checked out as
+  /// workspace takes one. On `CleanGround` the tree must be one the session has
+  /// not written yet, because the apply replaces its checkout, so the
+  /// orchestrator asks before the session's first turn. On `KeptGround` the files
+  /// the session added stay (protocol-change/172). A dirty state's snapshot commit is checked out as
   /// it is. The answer is the commit the tree has checked out, which is the
   /// state's own tip, or why the workspace refused the state (a workspace in
   /// `shared` mode, a state the store lacks, a tree that holds changes), which
@@ -902,6 +928,7 @@ pub type HostMessage(census) {
     incarnation: Int,
     token: BitArray,
     state: state_object.State,
+    ground: state_object.Ground,
     reply: Subject(Result(String, Refusal)),
   )
 
@@ -1157,6 +1184,10 @@ pub fn describe(refusal: Refusal) -> String {
       "the executor could not prove "
       <> int.to_string(count)
       <> " children of the closed scope are gone"
+    Detached(running:) ->
+      "the executor is keeping "
+      <> int.to_string(running)
+      <> " running calls for an orchestrator that is restarting"
     CapacityExhausted(limit:) ->
       "the executor already holds "
       <> int.to_string(limit)

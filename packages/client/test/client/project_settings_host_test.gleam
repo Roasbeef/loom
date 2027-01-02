@@ -9,6 +9,7 @@
 
 import client/daemon/project_host
 import client/internal/ffi_os
+import client/project_handover
 import client/project_overrides as overrides
 import client/project_settings
 import client/project_template
@@ -133,6 +134,7 @@ fn config(
       },
     )
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",
@@ -383,6 +385,34 @@ pub fn a_value_is_refused_in_the_files_words_test() {
 }
 
 // --- no restart ------------------------------------------------------------------------
+
+// A daemon that runs no project work takes no value that would run some, and a
+// command the project already holds stays in its ledger and is not run.
+pub fn a_daemon_that_refuses_local_work_runs_no_held_command_test() {
+  let path = directory("local-work")
+  let seen = process.new_subject()
+  let allowed = project_host.idle_policy
+  let first = start(config(path, seen, hold(Open), allowed, None))
+  let assert Ok(_) = hold_value(first, overrides.SetupKey, ["make deps"])
+  assert process.receive(seen, 5000) == Ok(Built("make deps", None))
+  stop(first)
+
+  // The same ledger under a file that refuses. Releasing the command is allowed.
+  let refused =
+    project_host.Policy(
+      ..allowed,
+      local_work: project_settings.LocalWorkRefused,
+    )
+  let second = start(config(path, seen, hold(Open), refused, None))
+  let wanted =
+    Error(project_host.RefusedSettings(project_settings.no_local_work))
+  assert hold_value(second, overrides.CheckKey, ["make check"]) == wanted
+  assert hold_value(second, overrides.PlaceKey, ["here"]) == wanted
+  let assert Ok(_) = hold_value(second, overrides.PlaceKey, ["box/repo"])
+  let assert Ok(_) = release(second, overrides.SetupKey)
+  let assert Error(Nil) = process.receive(seen, 500) as "nothing was built"
+  stop(second)
+}
 
 pub fn a_changed_setup_rebuilds_the_template_without_a_restart_test() {
   let path = directory("rebuild")
@@ -701,13 +731,13 @@ pub fn two_projects_keep_their_own_commands_and_templates_test() {
 // --- authority ---------------------------------------------------------------------------
 
 pub fn no_router_or_worker_tool_changes_a_projects_settings_test() {
-  // The router has eight project tools and a worker three. The one that names a
+  // The router has twelve project tools and a worker three. The one that names a
   // setting proposes a value, and nothing a model, a worker or a GitHub comment
   // says puts one in force.
   assert tools.router_tool_names
     == [
       "route", "project_read", "reply", "ticket", "say", "note",
-      "propose_setting", "remind", "routine", "start", "react",
+      "propose_setting", "remind", "routine", "start", "react", "run_program",
     ]
   assert tools.worker_tool_names
     == ["project_report", "project_handback", "react"]

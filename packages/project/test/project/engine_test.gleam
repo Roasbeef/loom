@@ -27,7 +27,8 @@ import project/stage
 import project/state
 import project/work
 import support/world.{
-  accept, arrival, attach, automated, fresh, owner, run, step, ticket, ticket_of,
+  accept, arrival, attach, automated, fresh, owner, read_along, run, step,
+  ticket, ticket_of,
 }
 
 fn explicit_mandate() -> model.Mandate {
@@ -84,6 +85,18 @@ pub fn an_owner_message_is_offered_to_the_router_test() {
   let #(next, effects) = step(fresh(), arrival(owner("c1")))
   assert effects == [OfferCandidates([TriggerId("c1")])]
   assert next.router == state.RouterBusy
+}
+
+// It is offered with no rule to admit it as work, and a turn that says nothing
+// about it settles it: not offered again, and not left for a person.
+pub fn silence_about_an_overheard_message_settles_it_test() {
+  let #(offered, effects) = step(fresh(), arrival(read_along("h1")))
+  assert effects == [OfferCandidates([TriggerId("h1")])]
+
+  let #(next, effects) = step(offered, event.RouterTurnEnded)
+  assert effects == []
+  let assert Ok(stored) = state.record(next, TriggerId("h1"))
+  assert stored.fate == state.Decided(state.Ignored)
 }
 
 pub fn accepting_a_trigger_opens_a_ticket_and_starts_a_session_test() {
@@ -154,6 +167,109 @@ pub fn accepting_inferred_work_needs_auto_a_rule_and_a_verdict_test() {
   let opened = ticket(next, ticket_of("o1"))
   assert opened.mandate.strength == model.Inferred
   assert opened.demand == model.Satisfied
+}
+
+// `limited` needs no verdict and bounds the day instead. A person's own request is
+// neither counted nor stopped, and an old one makes room again.
+pub fn limited_lets_a_day_have_five_test() {
+  let limited =
+    run(fresh(), [event.ModeSet(world.source, world.rule, model.Limited)])
+  let day = 86_400_000
+  let comes = fn(current, id, at_ms) {
+    let trigger =
+      model.Trigger(
+        ..world.overheard(id, "th-" <> id),
+        actor: model.ActorId("pat-" <> id),
+        at_ms:,
+      )
+    run(current, [arrival(trigger)])
+  }
+  let opens = fn(current, id, at_ms) {
+    run(comes(current, id, at_ms), [accept(id), event.RouterTurnEnded])
+  }
+
+  let full =
+    list.index_fold(["a", "b", "c", "d", "e"], limited, fn(current, id, index) {
+      opens(current, id, day + index)
+    })
+  assert dict.size(full.tickets) == gate.max_limited_a_day
+  assert ticket(full, ticket_of("a")).mandate.strength == model.Inferred
+
+  let sixth = comes(full, "f", 2 * day - 1)
+  assert fate_of(sixth, "f")
+    == state.Decided(state.Held(state.HeldByGate(gate.EnoughToday)))
+
+  // A full day is refused to a message that was on the table before it was full.
+  let waiting = comes(limited, "z", day)
+  let filled =
+    state.State(
+      ..waiting,
+      triggers: dict.merge(full.triggers, waiting.triggers),
+    )
+  assert engine.apply(filled, accept("z"))
+    == Error(AcceptRefused(gate.EnoughToday))
+
+  assert dict.size(opens(full, "g", 2 * day).tickets)
+    == gate.max_limited_a_day + 1
+
+  // Such a ticket has an allowance, also once the rule is off, and until somebody
+  // who may ask for work writes to it. Work that a person asked for has none.
+  let assert Ok(opened) = state.ticket(full, ticket_of("e")) as "it opened"
+  assert state.has_allowance(full, opened)
+  let off =
+    run(full, [
+      event.ModeSet(world.source, world.rule, model.Off),
+    ])
+  assert state.has_allowance(off, opened)
+  let helped =
+    run(full, [
+      arrival(model.Trigger(..owner("help"), thread: model.ThreadId("th-e"))),
+    ])
+  assert fate_of(helped, "help")
+    == state.Decided(state.Delivered(ticket_of("e")))
+  assert !state.has_allowance(helped, opened)
+  let asked = run(full, [arrival(owner("own")), accept("own")])
+  let assert Ok(own) = state.ticket(asked, ticket_of("own")) as "it opened"
+  assert !state.has_allowance(asked, own)
+
+  // Joining a ticket takes a place as opening one does, by its thread or by the
+  // router's hand.
+  let joined =
+    run(opens(limited, "a", day), [
+      arrival(model.Trigger(..world.overheard("b", "th-a"), at_ms: day + 1)),
+    ])
+  assert fate_of(joined, "b") == state.Decided(state.Delivered(ticket_of("a")))
+  let attached =
+    run(comes(joined, "c", day + 2), [
+      event.Routed(
+        model.Routing(
+          trigger: TriggerId("c"),
+          kind: model.Attach(ticket_of("a")),
+          holds: [],
+          related: [],
+          prior_hand_back: None,
+          agent: None,
+        ),
+        None,
+      ),
+      event.RouterTurnEnded,
+    ])
+  let filled = opens(opens(attached, "d", day + 3), "e", day + 4)
+  assert dict.size(filled.tickets) == 3
+  let held = comes(filled, "f", day + 5)
+  assert fate_of(held, "f")
+    == state.Decided(state.Held(state.HeldByGate(gate.EnoughToday)))
+
+  // A message held on a ticket's own thread stays back when its worker is retried.
+  let waiting =
+    run(filled, [
+      arrival(model.Trigger(..world.overheard("h", "th-a"), at_ms: day + 6)),
+      event.AssignmentEnded(ticket_of("a"), 1, model.SessionCrashed),
+    ])
+  let #(retried, _) =
+    step(waiting, event.RetryRequested(ticket_of("a"), world_principal()))
+  assert ticket(retried, ticket_of("a")).inbox
+    == [TriggerId("a"), TriggerId("b")]
 }
 
 pub fn a_changed_policy_returns_auto_to_observe_test() {
@@ -1366,6 +1482,39 @@ pub fn a_later_commit_invalidates_a_passed_check_test() {
     == Error(event.NotPublishable(ticket_of("c1")))
 }
 
+// protocol-change/174: a project with no check may publish what an idle
+// worker left, and only what would have been checked.
+pub fn a_head_with_no_check_publishes_without_a_person_test() {
+  let idle =
+    run(working(), [
+      waiting_report(head_at("a", ProtectedPathsUntouched), NoQuestion),
+    ])
+  let #(published, effects) =
+    step(idle, event.PublishedUnchecked(ticket_of("c1"), CommitId("a")))
+  assert effects
+    == [PublishBranch(ticket_of("c1"), "project/t-c1", CommitId("a"))]
+  assert ticket(published, ticket_of("c1")).readiness
+    == readiness.Published(model.PrincipalId("project.handover"), CommitId("a"))
+
+  assert engine.apply(
+      idle,
+      event.PublishedUnchecked(ticket_of("c1"), CommitId("zzz")),
+    )
+    == Error(event.Stale(ticket_of("c1")))
+}
+
+pub fn a_protected_change_is_never_published_without_a_person_test() {
+  let held =
+    run(working(), [
+      waiting_report(head_at("a", model.ProtectedPathsTouched), NoQuestion),
+    ])
+  assert engine.apply(
+      held,
+      event.PublishedUnchecked(ticket_of("c1"), CommitId("a")),
+    )
+    == Error(event.Stale(ticket_of("c1")))
+}
+
 pub fn a_person_may_publish_past_a_failing_check_test() {
   let failed =
     run(working(), [
@@ -2078,6 +2227,79 @@ pub fn a_settled_message_is_answered_again_on_the_owners_word_test() {
     ])
   assert engine.apply(taken, answer("p2"))
     == Error(event.NotOffered(TriggerId("p2")))
+}
+
+// Whoever asked for work hears nothing of it unless the router writes to them. It
+// may when it is told that the work came to rest, once each time and to each
+// thread, and the message stays the ticket's.
+pub fn who_asked_for_work_is_told_what_came_of_it_test() {
+  let ticket = ticket_of("p1")
+  let attach =
+    model.Routing(TriggerId("p2"), model.Attach(ticket), [], [], None, None)
+  let working =
+    run(fresh(), [
+      event.RouterHears,
+      arrival(world.asking("p1", "th", "ada", model.Person)),
+      accept("p1"),
+      event.RouterTurnEnded,
+      event.AssignmentLive(ticket, 1),
+    ])
+  assert engine.apply(working, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  let stopped =
+    run(working, [
+      event.Reported(ticket, 1, Waiting(Asking(4)), model.NoHead),
+    ])
+  assert news.askers(stopped, ticket) == []
+  assert engine.apply(stopped, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  // The wake opens it, and one answer closes it again.
+  let woken = run(stopped, [event.RouterTold(0, [ticket])])
+  assert news.askers(woken, ticket) == [TriggerId("p1")]
+  let #(told, effects) = step(woken, answer("p1"))
+  assert effects == []
+  assert told.tickets == woken.tickets
+  assert fate_of(told, "p1") == state.Decided(state.Accepted(ticket))
+  assert news.askers(told, ticket) == []
+  assert engine.apply(told, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+  assert engine.apply(run(woken, [event.RouterTurnEnded]), answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
+
+  // A later message of the thread that joined the work is the one to answer, and
+  // an answer to it doesn't bring the first one back.
+  let joined =
+    run(stopped, [
+      arrival(world.asking("p2", "th", "ada", model.Person)),
+      event.Routed(attach, None),
+      event.RouterTurnEnded,
+      event.Reported(ticket, 1, Waiting(Asking(5)), model.NoHead),
+      event.RouterTold(0, [ticket]),
+    ])
+  assert news.askers(joined, ticket) == [TriggerId("p2")]
+  assert news.askers(run(joined, [answer("p2")]), ticket) == []
+}
+
+// A message that its source does not let the router answer stays unanswered, also
+// when its work came to rest.
+pub fn a_sender_who_may_not_be_told_is_no_asker_test() {
+  let ticket = ticket_of("p1")
+  let woken =
+    run(fresh(), [
+      event.RouterHears,
+      arrival(world.addressed("p1", "th", "pat")),
+      accept("p1"),
+      event.RouterTurnEnded,
+      event.AssignmentLive(ticket, 1),
+      event.Reported(ticket, 1, Waiting(Asking(4)), model.NoHead),
+      event.RouterTold(0, [ticket]),
+    ])
+  assert news.telling(woken) == [ticket]
+  assert news.askers(woken, ticket) == []
+  assert engine.apply(woken, answer("p1"))
+    == Error(event.NotOffered(TriggerId("p1")))
 }
 
 // A question in the thread of a ticket goes to the router and not to the worker,

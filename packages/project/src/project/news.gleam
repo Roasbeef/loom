@@ -22,25 +22,36 @@
 ////   that is under way, and candidates wait for a wake's.
 //// - A project at its token ceiling wakes nobody.
 ////
+//// Somebody whose message became a ticket may have asked from a place the owner
+//// lets the router answer in. They hear nothing of the work unless the router
+//// writes to them, so a wake about the ticket also opens its `askers` to one
+//// answer each (protocol-change/171). The bounds on wakes bound those too.
+////
 //// The engine holds the bounds and has no clock, so the event carries the time,
 //// and the host asks `due` when to send one.
 ////
 //// ## Flow
 ////
-//// `begin` → `follow` → `due` → `tell` → `heard`
+//// `begin` → `follow` → `due` → `tell` → `askers` → `report` → `heard`
 ////
 //// `follow` runs after every event and compares the tickets before and after it.
 //// `say` and `answered` are the router's words to the owner, which wake nobody.
 
 import gleam/bool
 import gleam/dict
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
+import gleam/string
+import project/asking
 import project/event.{type Event, type Intent}
 import project/model.{type TicketId, type TriggerId}
 import project/stage
-import project/state.{type State, type Step, type Ticket, News, State, Ticket}
+import project/state.{
+  type State, type Step, type Ticket, type TriggerRecord, News, State, Ticket,
+}
 
 /// The shortest time between two wakes, in milliseconds.
 pub const min_gap_ms = 60_000
@@ -78,6 +89,7 @@ pub fn begin(current: State) -> State {
         news: Some(News(
           waiting: [],
           telling: [],
+          reported: [],
           told_ms: [],
           said_ms: [],
           asking: None,
@@ -185,6 +197,7 @@ pub fn tell(current: State, now: Int, tickets: List(TicketId)) -> Step {
             !list.contains(tickets, id)
           }),
           telling: tickets,
+          reported: [],
           told_ms: [now, ..within_hour(news.told_ms, now)],
         )
       Ok(
@@ -202,10 +215,13 @@ pub fn tell(current: State, now: Int, tickets: List(TicketId)) -> Step {
 /// ## Examples
 ///
 /// ```gleam
-/// // -> a state whose `news.telling` is empty
+/// // -> a state whose `news.telling` and `news.reported` are empty
 /// ```
 pub fn heard(current: State) -> State {
-  let news = option.map(current.news, fn(news) { News(..news, telling: []) })
+  let news =
+    option.map(current.news, fn(news) {
+      News(..news, telling: [], reported: [])
+    })
   State(..current, news:)
 }
 
@@ -276,6 +292,82 @@ pub fn open_question(current: State) -> Option(TriggerId) {
 pub fn telling(current: State) -> List(TicketId) {
   option.map(current.news, fn(news) { news.telling })
   |> option.unwrap([])
+}
+
+/// The messages that the router may answer with what this ticket came to: of each
+/// thread, the newest that asked for the work, unless it had its answer in this
+/// turn. There are none while the router's turn is not about the ticket.
+///
+/// Only a message whose sender may be answered at all is one (`asking.invited`).
+/// One per thread is enough, since everybody in the thread reads the answer.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> [] for a ticket that the owner asked for in the project itself
+/// ```
+pub fn askers(current: State, ticket: TicketId) -> List(TriggerId) {
+  // Most tickets at rest are not what the turn is about, and the triggers of a
+  // project are many.
+  use <- bool.guard(when: !list.contains(telling(current), ticket), return: [])
+  let reported =
+    option.map(current.news, fn(news) { news.reported }) |> option.unwrap([])
+
+  // Newest first, so that the first of a thread is the one to keep. An answered
+  // one is dropped last: the one before it has not become the newest.
+  dict.values(current.triggers)
+  |> list.filter(fn(stored) {
+    asking.invited(stored.trigger) && asked_for(stored, ticket)
+  })
+  |> list.sort(fn(a, b) {
+    int.compare(b.trigger.at_ms, a.trigger.at_ms)
+    |> order.break_tie(string.compare(b.trigger.id.value, a.trigger.id.value))
+  })
+  |> list.fold([], fn(kept: List(TriggerRecord), stored) {
+    case
+      list.any(kept, fn(other) { other.trigger.thread == stored.trigger.thread })
+    {
+      True -> kept
+      False -> [stored, ..kept]
+    }
+  })
+  |> list.map(fn(stored) { stored.trigger.id })
+  |> list.filter(fn(id) { !list.contains(reported, id) })
+}
+
+/// The router answers a message with what its work came to. The message stays the
+/// ticket's, so a later turn about the same ticket may answer it again.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // -> Error(NotOffered(id)) for a second answer in the same turn
+/// ```
+pub fn report(current: State, trigger: TriggerId) -> Step {
+  let open =
+    list.any(telling(current), fn(ticket) {
+      list.contains(askers(current, ticket), trigger)
+    })
+
+  // The turn remembers the answer, which is what makes it one.
+  case current.news, open {
+    Some(news), True -> {
+      let reported = [trigger, ..news.reported]
+      Ok(#(State(..current, news: Some(News(..news, reported:))), []))
+    }
+    _, _ -> Error(event.NotOffered(trigger))
+  }
+}
+
+/// Whether the router made this message the ticket's work. One that went to the
+/// worker by itself was never the router's to answer.
+fn asked_for(stored: TriggerRecord, ticket: TicketId) -> Bool {
+  case stored.fate {
+    state.Decided(state.Accepted(ticket: id))
+    | state.Decided(state.Attached(ticket: id))
+    | state.Decided(state.Resumed(ticket: id)) -> id == ticket
+    state.Decided(_) | state.Awaiting | state.Offered -> False
+  }
 }
 
 // --- following a ticket ---------------------------------------------------------
@@ -367,6 +459,7 @@ fn by_hand(incoming: Event) -> Bool {
     | event.Reported(_, _, _, _)
     | event.HeadObserved(_, _, _)
     | event.ReviewRequested(_, _, _)
+    | event.PublishedUnchecked(_, _)
     | event.InputFailed(_, _)
     | event.InputDelivered(_, _)
     | event.CheckFinished(_, _)

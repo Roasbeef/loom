@@ -510,6 +510,30 @@ pub fn stop_execution(surface: Surface(census), key: protocol.Key) -> Nil {
   )
 }
 
+/// Tells the executor that this orchestrator is stopping and will be back, so
+/// that the calls it has running stay running, and answers how many there are.
+/// The caller waits for the reply before it kills what waits on those calls,
+/// because the executor must read this before it sees them die. It waits at
+/// most `within` milliseconds: an executor that cannot be reached sees a lost
+/// connection, which cancels nothing either.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // surface.detach(attached_surface, 1000)
+/// ```
+pub fn detach(surface: Surface(census), within: Int) -> Int {
+  ask_within(surface, within, fn(reply) {
+    protocol.Detach(
+      session: surface.config.session,
+      incarnation: surface.config.incarnation,
+      token: token(surface),
+      reply:,
+    )
+  })
+  |> result.unwrap(0)
+}
+
 /// Asks what the executor's ledger holds for a key, giving up after `within`
 /// milliseconds without an answer.
 ///

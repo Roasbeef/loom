@@ -68,6 +68,10 @@ const attach_margin_ms = 30_000
 // How long a close of the second machine's scope is waited for.
 const close_within_ms = 90_000
 
+// The attached machine gets a second to answer a detach; the daemon is
+// stopping and its whole drain is a few seconds.
+const leave_within_ms = 1500
+
 /// Where the session's owner attached it: an `[executors.<name>]` of this
 /// daemon and a workspace that executor serves.
 pub type Attachment {
@@ -96,6 +100,7 @@ pub const attach_within_ms = 120_000
 
 type Message {
   Reach(Attachment, Subject(Result(remote_workspace.Hands, String)))
+  Leave(Subject(Nil))
   Close(Subject(Nil))
 }
 
@@ -392,6 +397,17 @@ fn handle(
         None -> opened(open, wanted, reply)
       }
 
+    Leave(reply) -> {
+      // Only an open workspace has calls to keep.
+      case book.held {
+        Some(#(_, hands)) -> hands.plane.leave()
+        None -> Nil
+      }
+
+      process.send(reply, Nil)
+      actor.continue(book)
+    }
+
     Close(reply) -> {
       // Whatever was opened is closed before the holder goes.
       case book.held {
@@ -435,6 +451,21 @@ fn opened(
 /// ```
 pub fn unlink(holder: Holder) -> Nil {
   process.unlink(holder.pid)
+}
+
+/// Asks the attached machine, if one is open, to keep its running calls while
+/// the daemon restarts. A holder that does not answer is left alone, and its
+/// scope closes in the ordinary way.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // also_machine.leave(holder)
+/// ```
+pub fn leave(holder: Holder) -> Nil {
+  let _asked =
+    call.try_call(holder.requests, waiting: leave_within_ms, sending: Leave)
+  Nil
 }
 
 /// Closes the scope the holder opened, if any, and stops it.

@@ -1514,6 +1514,40 @@ pub fn crash(layout: Layout) -> Nil {
   Nil
 }
 
+/// Ends a daemon with `SIGTERM`, the signal a process manager sends for an
+/// upgrade, and waits until that process is gone. The daemon runs its whole
+/// ordinary shutdown first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // remote_daemons.terminate(orchestrator.layout)
+/// ```
+pub fn terminate(layout: Layout) -> Nil {
+  let assert Ok(Some(record)) = endpoint.load(layout.paths)
+    as "the daemon recorded its identity"
+  assert record.fence.pid != native.current_process_id()
+  assert endpoint.is_present(record.fence) == Ok(True)
+  let assert Ok(kill) = ffi_proc.which("kill") as "kill is on PATH"
+  let assert Ok(#(0, _)) =
+    ffi_proc.run(
+      kill,
+      ["-TERM", int.to_string(record.fence.pid)],
+      layout.directory,
+    )
+    as "SIGTERM targets only this fixture's verified daemon"
+  let assert poll.Answered(Nil) =
+    poll.until(within: 60_000, every: 25, attempt: fn() {
+      case endpoint.is_present(record.fence) {
+        Ok(False) -> poll.Done(Nil)
+        Ok(True) -> poll.Retry
+        Error(reason) -> poll.Fail(reason)
+      }
+    })
+    as "the daemon's graceful shutdown ends its process"
+  Nil
+}
+
 /// The executor's scope row for `session`, read from a copy of its ledger.
 ///
 /// The executor keeps running, so the ledger is read from a copy of the file

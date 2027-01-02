@@ -19,6 +19,7 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_handover
 import client/project_records
 import client/project_routines.{type Routine}
 import client/project_settings
@@ -34,6 +35,7 @@ import host/bootstrap
 import simplifile
 import support/clock_dial
 import support/project_ports
+import tools/project as tools
 
 /// The first seed. The others follow it.
 const seed = 20_261_231
@@ -133,6 +135,7 @@ fn world(seed: Int) -> World {
   let assert Ok(handle) =
     project_host.start(
       project_host.Config(
+        unchecked: project_handover.HoldUnchecked,
         project: "p1",
         workspace: "/work/repo",
         router_session: "router-1",
@@ -344,7 +347,13 @@ fn finish(
   run: Int,
   outcome: project_routines.Outcome,
 ) -> World {
-  project_host.routine_finished(world.handle, id, run, outcome)
+  project_host.routine_finished(
+    world.handle,
+    id,
+    run,
+    outcome,
+    tools.Reported(""),
+  )
   let world = with_session(world, id, Open(None))
   let going =
     project_routines.find(routines(world), id)

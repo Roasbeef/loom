@@ -16,6 +16,7 @@ import client/daemon/project_host
 import client/goalstate
 import client/jev as transport
 import client/peer_mail
+import client/project_handover
 import client/project_place
 import client/project_settings.{type Agent, Agent, JevRouter}
 import client/project_sources
@@ -271,6 +272,7 @@ pub fn config(
   life: Int,
 ) -> project_host.Config {
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project:,
     workspace:,
     router_session:,
@@ -316,6 +318,7 @@ pub fn config(
             checker: None,
             // A team of two may be asked for wherever anything may.
             team_size: 2,
+            overheard: project_sources.LeavesOverheard,
           ),
         ],
         rules: [matching_all(rule, "github"), matching_all(relay_rule, relay)],
@@ -348,6 +351,7 @@ fn matching_all(name: String, source: String) -> project_sources.Rule {
     matches: ["please"],
     approvals: model.ApprovalsNotGranted,
     senders: [],
+    from: [],
   )
 }
 
@@ -361,6 +365,7 @@ fn ports(
   project_host.Ports(
     now_ms: fn() { read_clock(world) },
     start_session: fn(request) { Ok("session-" <> request.key) },
+    used_by: fn(_) { Ok(0) },
     open_session: fn(_) { Ok(Nil) },
     remember_mandate: fn(_, _) { Nil },
     remember_routine: fn(_, _) { Nil },

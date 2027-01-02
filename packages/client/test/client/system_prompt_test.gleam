@@ -992,3 +992,22 @@ pub fn a_projects_instructions_render_under_their_own_origin_test() {
     == "<instructions origin=project path=project:p-0123456789ab>\nRun make check.\n</instructions>"
   assert string.contains(default.source, "A block marked origin=project holds")
 }
+
+// A prompt is tidied as it is rendered, and the check must not take that for a
+// change: a router would otherwise get a new prompt each time it is opened.
+pub fn a_projects_block_is_found_in_a_tidied_prompt_test() {
+  let now =
+    system_prompt.GuidanceFile(
+      path: "project:p",
+      origin: system_prompt.ProjectInstructions,
+      text: "One.  \r\n\n\n\nTwo.",
+    )
+  let prompt =
+    pack.tidy("You route.\n\n" <> system_prompt.render_file(now) <> "\n")
+  assert system_prompt.carries_project(prompt, option.Some(now))
+  assert !system_prompt.carries_project(prompt, option.None)
+  assert !system_prompt.carries_project(
+    prompt,
+    option.Some(system_prompt.GuidanceFile(..now, text: "One.")),
+  )
+}

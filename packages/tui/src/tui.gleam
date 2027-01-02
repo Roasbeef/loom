@@ -2183,7 +2183,7 @@ fn project_usage() -> String {
   <> "| set <key> <value>... [--publish-to <url>] | unset <key> "
   <> "| post <text> | board [--watch] "
   <> "| publish|land|retry|recheck|close|stop <ticket> | answer <ticket> <text> "
-  <> "| mode <rule> off|observe|auto | verdict <rule> [--live] "
+  <> "| mode <rule> off|observe|auto|limited | verdict <rule> [--live] "
   <> "[--state-dir <path>] [--config <loom.toml>] [--server <path>]\n"
   <> "  init makes a project for the repository in the working directory, with\n"
   <> "  a router session that decides what each message becomes, and sets its\n"
@@ -2212,8 +2212,9 @@ fn project_usage() -> String {
   <> "  project's tickets with what needs you first; --watch keeps the board\n"
   <> "  open, answers a worker's question and opens its session. A project needs no\n"
   <> "  configuration: inferred work stays off and you are its only source.\n"
-  <> "  mode sets a rule to off, observe or auto; the daemon refuses auto without\n"
-  <> "  a current passing verdict. verdict measures a rule's labelled triggers: a\n"
+  <> "  mode sets a rule to off, observe, auto or limited; the daemon refuses auto\n"
+  <> "  without a current passing verdict, and limited acts five times a day.\n"
+  <> "  verdict measures a rule's labelled triggers: a\n"
   <> "  replay is free, and --live spends about three model calls per labelled\n"
   <> "  trigger, starts the run and returns; watch it with board --watch.\n"
   <> "  publish, land, retry, recheck, close, stop and answer act on one ticket, by the\n"
@@ -2268,7 +2269,7 @@ fn parse_project(arguments: List(String)) -> Launch {
         Ok(mode) -> project_launch(flags, ProjectMode(rule, mode))
         Error(Nil) ->
           Invalid(
-            "the mode must be off, observe or auto, not "
+            "the mode must be off, observe, auto or limited, not "
             <> word
             <> "\n"
             <> project_usage(),

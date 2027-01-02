@@ -6,6 +6,8 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_handover
+import client/project_place
 import client/project_records
 import client/project_routines
 import client/project_settings
@@ -54,6 +56,15 @@ fn rig_with(
   name: String,
   launch: fn(project_host.RoutineRun) -> Result(String, String),
 ) -> Rig {
+  rig_under(name, launch, project_settings.LocalWorkAllowed, project_place.Here)
+}
+
+fn rig_under(
+  name: String,
+  launch: fn(project_host.RoutineRun) -> Result(String, String),
+  local_work: project_settings.LocalWork,
+  place: project_place.Place,
+) -> Rig {
   let directory =
     "build/project-routine-host-"
     <> name
@@ -96,6 +107,7 @@ fn rig_with(
     )
   let config =
     project_host.Config(
+      unchecked: project_handover.HoldUnchecked,
       project: "p1",
       workspace: "/work/repo",
       router_session: "router-1",
@@ -107,6 +119,8 @@ fn rig_with(
         ..project_host.idle_policy,
         check: None,
         publish: project_settings.PublishOff,
+        local_work:,
+        place:,
       ),
       ports: fn() { ports },
     )
@@ -244,6 +258,7 @@ pub fn what_a_routine_says_reaches_the_router_as_somebody_elses_words_test() {
     id,
     1,
     project_routines.Said("Two new issues."),
+    tools.Reported(""),
   )
   let assert [text] = heard(rig) as "the router hears it once"
   assert string.contains(text, "Two new issues.")
@@ -260,7 +275,13 @@ pub fn a_quiet_run_tells_nobody_and_the_next_comes_an_hour_later_test() {
   let id = made(rig)
   let first = next_run(rig)
   assert first.last_ms == None
-  project_host.routine_finished(rig.handle, id, 1, project_routines.Quiet)
+  project_host.routine_finished(
+    rig.handle,
+    id,
+    1,
+    project_routines.Quiet,
+    tools.Reported(""),
+  )
   project_host.routine_turn_ended(rig.handle, id)
   let assert Ok(Rested(rested)) = process.receive(rig.seen, 5000)
     as "its session is closed"
@@ -310,6 +331,7 @@ pub fn a_silent_run_is_given_up_test() {
     id,
     1,
     project_routines.Said("late"),
+    tools.Reported(""),
   )
   assert heard(rig) == []
 }
@@ -326,6 +348,7 @@ pub fn five_failures_stop_a_routine_until_the_owner_says_test() {
       id,
       run,
       project_routines.Failed("no such host"),
+      tools.Reported(""),
     )
 
     // The next run is due once the actor has the end of this one.
@@ -356,7 +379,13 @@ pub fn a_removed_routine_ends_its_run_and_never_comes_back_test() {
   let assert Ok(Rested(rested)) = process.receive(rig.seen, 5000)
     as "its session is stopped"
   assert rested == id
-  project_host.routine_finished(rig.handle, id, 1, project_routines.Said("x"))
+  project_host.routine_finished(
+    rig.handle,
+    id,
+    1,
+    project_routines.Said("x"),
+    tools.Reported(""),
+  )
   clock_dial.advance(rig.dial, 24 * 60 * minute)
   assert heard(rig) == []
   assert runs(rig) == 0
@@ -402,4 +431,187 @@ pub fn a_restart_keeps_the_routines_and_loses_only_the_run_test() {
   let assert project_routines.Ended(outcome: project_routines.Lost(_), ..) =
     one(rig, id).last
   assert one(rig, id).failures == 0
+}
+
+// --- a daemon that runs no project work ---------------------------------------
+
+pub fn a_routine_runs_where_the_workers_do_when_none_may_run_here_test() {
+  let box = project_place.OnExecutor("box", "repo")
+  let launch = fn(run: project_host.RoutineRun) { Ok("s-" <> run.routine) }
+  let refusing =
+    rig_under("elsewhere", launch, project_settings.LocalWorkRefused, box)
+  let _ = made(refusing)
+  assert next_run(refusing).place == box
+
+  // The other machine can't be told which hosts were approved, so nobody is asked
+  // to approve any.
+  let assert Error(why) =
+    project_host.create_routine(
+      refusing.handle,
+      project_routines.Draft(..draft(), hosts: ["api.github.com"]),
+      "owner",
+    )
+  assert string.contains(why, "no network")
+  let assert Error(_) =
+    project_host.propose_or_withdraw(refusing.handle, proposal())
+
+  // Where the machine runs project work, the workers' place says nothing of it.
+  let allowing =
+    rig_under("allowed", launch, project_settings.LocalWorkAllowed, box)
+  let _ = made(allowing)
+  assert next_run(allowing).place == project_place.Here
+
+  // With no other machine named there is nowhere to run one.
+  let nowhere =
+    rig_under(
+      "nowhere",
+      launch,
+      project_settings.LocalWorkRefused,
+      project_place.Here,
+    )
+  let assert Error(why) =
+    project_host.create_routine(nowhere.handle, draft(), "owner")
+  assert string.contains(why, "workers_on")
+}
+
+// --- the router's own programs ------------------------------------------------
+
+/// Asks for a program as the router's tool does, from a process of its own.
+fn ask_program(
+  rig: Rig,
+) -> #(process.Pid, Subject(Result(tools.ProgramEnd, tools.Refusal))) {
+  let answers = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      tools.ProgramWanted(source: program, within_ms: minute)
+      |> project_host.run_program(rig.handle, _)
+      |> process.send(answers, _)
+    })
+  #(pid, answers)
+}
+
+/// Tells the actor that a run ended and that its session's turn is over.
+fn end_program(rig: Rig, run: Int, text: String) -> Nil {
+  project_host.routine_finished(
+    rig.handle,
+    "program",
+    run,
+    project_routines.Quiet,
+    tools.Reported(text),
+  )
+}
+
+// What the router writes runs as a routine with no permissions does, in the session
+// of its own, and the whole of what it showed comes back.
+pub fn a_program_of_the_router_runs_apart_and_answers_it_test() {
+  let box = project_place.OnExecutor("box", "repo")
+  let rig =
+    rig_under(
+      "program",
+      fn(_) { Ok("s-program") },
+      project_settings.LocalWorkRefused,
+      box,
+    )
+  let #(_, answers) = ask_program(rig)
+  let assert Ok(Remembered("program", source)) = process.receive(rig.seen, 5000)
+    as "the daemon learns the program first"
+  assert source == program
+  let assert Ok(Rested("program")) = process.receive(rig.seen, 5000)
+    as "a session from before is closed"
+  let run = next_run(rig)
+  assert run.routine == "program"
+  assert run.place == box
+
+  // The end of another run is not its answer.
+  end_program(rig, run.run - 1, "stale")
+  end_program(rig, run.run, "42")
+  assert process.receive(answers, 5000) == Ok(Ok(tools.Reported("42")))
+
+  // Its session closes with its turn, and no list of the owner's has it.
+  project_host.routine_turn_ended(rig.handle, "program")
+  let assert Ok(Rested("program")) = process.receive(rig.seen, 5000)
+    as "the session is closed"
+  assert project_host.routines(rig.handle) == Ok([])
+
+  // What a program says may be a stranger's words, so the run may begin nothing.
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.propose_or_withdraw(
+      rig.handle,
+      tools.WithdrawRoutine(routine: "c-1"),
+    )
+}
+
+// Programs share a directory and a session, so the second waits for the first one's
+// session to close and is refused while the first still runs.
+pub fn programs_of_the_router_never_overlap_test() {
+  let rig = rig("program-twice")
+  let #(_, first) = ask_program(rig)
+  let run = next_run(rig)
+  let #(_, second) = ask_program(rig)
+  let assert Ok(Error(tools.NotPermitted(why))) = process.receive(second, 5000)
+    as "one runs already"
+  assert string.contains(why, "still running")
+  end_program(rig, run.run, "one")
+  let assert Ok(Ok(_)) = process.receive(first, 5000) as "the first answers"
+
+  // Asked before the first one's session has closed.
+  let #(_, third) = ask_program(rig)
+  assert runs(rig) == 0
+  clock_dial.advance(rig.dial, 1000)
+  project_host.routine_turn_ended(rig.handle, "program")
+  let run = next_run(rig)
+
+  // The turn of the run before ends late and closes nothing.
+  project_host.routine_turn_ended(rig.handle, "program")
+  assert process.receive(rig.seen, 300) == Error(Nil)
+  end_program(rig, run.run, "three")
+  assert process.receive(third, 5000) == Ok(Ok(tools.Reported("three")))
+}
+
+// An interrupted turn leaves a program that nobody waits for, and a program can
+// hang. Neither may keep the router from running the next.
+pub fn a_program_nobody_waits_for_or_that_hangs_is_given_up_test() {
+  let rig = rig("program-gone")
+  let #(caller, _) = ask_program(rig)
+  let _ = next_run(rig)
+  process.kill(caller)
+  let assert Ok(Rested("program")) = process.receive(rig.seen, 5000)
+    as "its session is stopped"
+
+  clock_dial.advance(rig.dial, 1000)
+  let #(_, answers) = ask_program(rig)
+  let _ = next_run(rig)
+  clock_dial.advance(rig.dial, 20 * minute)
+  let assert Ok(Ok(tools.Broke(why))) = process.receive(answers, 5000)
+    as "the late program is given up"
+  assert string.contains(why, "in time")
+  assert process.receive(rig.seen, 5000) == Ok(Rested("program"))
+}
+
+// The router reads why its program did not run.
+pub fn a_program_that_can_not_start_says_why_test() {
+  let full = rig_with("program-full", fn(_) { Error("no room") })
+  let #(_, answers) = ask_program(full)
+  let assert Ok(Error(tools.Unavailable(why))) = process.receive(answers, 5000)
+    as "the launch failed"
+  assert string.contains(why, "no room")
+
+  // Nothing is left open, so the next one is tried without a wait.
+  clock_dial.advance(full.dial, 1000)
+  let #(_, answers) = ask_program(full)
+  let assert Ok(Error(tools.Unavailable(_))) = process.receive(answers, 5000)
+    as "the next one is tried"
+
+  let nowhere =
+    rig_under(
+      "program-nowhere",
+      fn(_) { Ok("s") },
+      project_settings.LocalWorkRefused,
+      project_place.Here,
+    )
+  let #(_, answers) = ask_program(nowhere)
+  let assert Ok(Error(tools.NotPermitted(why))) = process.receive(answers, 5000)
+    as "it has nowhere to run"
+  assert string.contains(why, "workers_on")
+  assert runs(nowhere) == 0
 }

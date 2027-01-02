@@ -245,6 +245,7 @@ fn request_apply(
       incarnation:,
       token:,
       state:,
+      ground: state_object.CleanGround,
       reply:,
     ),
   )
@@ -738,6 +739,7 @@ pub fn an_apply_whose_requester_vanishes_still_finishes_test() {
           incarnation: 0,
           token:,
           state: source.state,
+          ground: state_object.CleanGround,
           reply:,
         ),
       )

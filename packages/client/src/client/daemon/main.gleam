@@ -115,6 +115,7 @@ import client/ledger_reference
 import client/ledger_rows
 import client/ledger_service.{type Service}
 import client/local_trees
+import client/mcp
 import client/membership_ledger
 import client/move_checkout
 import client/node_report
@@ -1480,14 +1481,17 @@ pub fn start_states(
   logger: Logger,
 ) -> Result(StateNode, String) {
   // Only a node that can be asked for a state keeps a store, and one with an
-  // executor may be asked by its own projects.
+  // executor may be asked by its own projects. The rows read at start are asked
+  // about as well as the roster, because the roster takes its untrusted rows from
+  // the link registry, and that is empty until the links start, after this.
   case
     config.workspaces,
     config.membership,
+    config.executors,
     roster.rows(executor_roster(config))
   {
-    [], None, [] -> Ok(state_node.none())
-    _, _, _ -> {
+    [], None, [], [] -> Ok(state_node.none())
+    _, _, _, _ -> {
       use absolute <- result.try(bootstrap.absolute_path(config.state_root))
       use Nil <- result.try(bootstrap.ensure_private_directory(absolute))
       use root <- result.try(bootstrap.canonical_directory(absolute))
@@ -5262,6 +5266,7 @@ fn seated(
         session,
         settings.base_policy,
         config.projects.settings.lookups,
+        config.projects.settings.local_work,
       ))
 
       // Only the router and the workers of a project are seated. Every other
@@ -5391,6 +5396,21 @@ pub fn project_env(
     now_ms: ffi_os.system_time_ms,
     max_workers: config.projects.settings.max_workers,
     states: config.state_node,
+    handovers: config.projects.settings.handovers,
+    mcp_servers: fn() {
+      // The same reading of the file and its secrets as a machine's own servers get.
+      use machine <- result.map(executor_plane.machine(
+        config.session_defaults,
+        domain_configuration,
+        config.state_root,
+        logger,
+      ))
+
+      #(
+        machine.mcp_servers,
+        mcp.Options(..mcp.default_options(), secrets: machine.secrets),
+      )
+    },
     policy: project_host.Policy(
       place: project_place.Here,
       check: config.projects.settings.check,
@@ -5406,6 +5426,7 @@ pub fn project_env(
       jev_model: config.jev.settings.model,
       agents: config.projects.settings.agents,
       max_reminders: config.projects.settings.max_reminders,
+      local_work: config.projects.settings.local_work,
     ),
     jev: config.jev.client,
     logger:,

@@ -283,9 +283,12 @@ images named in the notice before resubmitting. Held input is memory-only;
 a disconnected client or expired drain budget can prevent its return.
 Socket-write confirmation does not prove the client received or saved it.
 
-The daemon requests aborts for in-flight turns within its bounded shutdown
-budget. Confirmed aborts remain in the durable transcript with the existing
-generic interrupted diagnostic. Shutdown still requires the original lifetime
+Shutdown aborts no turn. A turn that is running stays open in its session and
+resumes when the session is next opened, and a project reopens its router and
+workers at boot. A tool call that was running on an executor keeps running
+there and its result is collected then. A call that was running on the daemon's
+own machine dies with it, and the model is told its outcome is unknown. Abort a
+turn before stopping the daemon if it should not resume. Shutdown still requires the original lifetime
 retirement evidence; a timeout is not proof that cleanup finished.
 
 A locally launched terminal with an attached session makes one bounded

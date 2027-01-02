@@ -28,6 +28,7 @@ import project/model.{
   type Routing, type TicketId, type TriggerId, Accept, Attach, Explicit,
   Inferred, Resume,
 }
+import project/news
 import project/schedule
 import project/state.{
   type State, type Step, type TriggerRecord, Decided, Granted, Offered,
@@ -103,7 +104,8 @@ fn authorize(
     Admitted(strength, _, _) -> {
       let trigger = stored.trigger
       let rule = option.map(trigger.inputs.rule, fn(matched) { matched.rule })
-      Ok(gate.acceptance(strength, state.pair(current, trigger.source, rule)))
+      let pair = state.pair(current, trigger.source, rule, trigger.at_ms)
+      Ok(gate.acceptance(strength, pair))
     }
   }
 }
@@ -306,8 +308,8 @@ pub fn answer(current: State, trigger: TriggerId) -> Step {
 }
 
 /// Answer a message that is off the table. The owner's post on it is the reason,
-/// so the bound on agents does not apply. A message that became work has a ticket
-/// to speak for it.
+/// so the bound on agents does not apply. A message that became work is answered
+/// only in a turn about its ticket (`news.report`), and the wake is the reason.
 fn answer_settled(
   current: State,
   stored: TriggerRecord,
@@ -325,12 +327,11 @@ fn answer_settled(
     | True, state.Unrouted(_)
     | True, state.Held(_)
     -> Ok(#(settle(current, id, state.Answered), []))
+    _, state.Accepted(_) | _, state.Attached(_) | _, state.Resumed(_) ->
+      news.report(current, id)
     True, state.OwnMessage
     | True, state.RecordedOnly
     | True, state.Delivered(_)
-    | True, state.Accepted(_)
-    | True, state.Attached(_)
-    | True, state.Resumed(_)
     | True, state.StoppedTicket(_)
     | True, state.Shed
     | True, state.WouldAccept

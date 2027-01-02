@@ -102,7 +102,8 @@ Three kinds of stop differ in scope:
 
 - Closing a client detaches one connection.
 - Stopping a session drains its work and preserves its database.
-- Shutting down the daemon drains every session.
+- Shutting down the daemon drains every session. It aborts no operation, so
+  what was running resumes at the next open.
 
 A caller's timeout stops its wait, not the server's cleanup. It cannot
 release a capacity reservation whose work may still be alive.

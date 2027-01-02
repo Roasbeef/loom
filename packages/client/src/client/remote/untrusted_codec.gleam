@@ -1067,12 +1067,19 @@ fn encode_request(request: untrusted_wire.Request) -> JsonValue {
         #("basis", encode_basis(basis)),
         #("content", encode_content(content)),
       ])
-    untrusted_wire.StateApplyRequest(session:, incarnation:, token:, state:) ->
+    untrusted_wire.StateApplyRequest(
+      session:,
+      incarnation:,
+      token:,
+      state:,
+      ground:,
+    ) ->
       tagged("state_apply", [
         #("session", json.String(session)),
         #("incarnation", json.Int(incarnation)),
         #("token", encode_bytes(token)),
         #("state", encode_state(state)),
+        #("ground", encode_ground(ground)),
       ])
     untrusted_wire.StateChunkRequest(piece:) ->
       tagged("state_chunk", [#("piece", encode_piece(piece))])
@@ -1193,8 +1200,15 @@ fn decode_apply_request(
   use session <- result.try(string_field(fields, "session"))
   use incarnation <- result.try(int_field(fields, "incarnation"))
   use token <- result.try(field_as(fields, "token", token_of))
-  use state <- result.map(nested(fields, "state", decode_state))
-  untrusted_wire.StateApplyRequest(session:, incarnation:, token:, state:)
+  use state <- result.try(nested(fields, "state", decode_state))
+  use ground <- result.map(nested(fields, "ground", decode_ground))
+  untrusted_wire.StateApplyRequest(
+    session:,
+    incarnation:,
+    token:,
+    state:,
+    ground:,
+  )
 }
 
 /// Reads a `start_execution` request. The time left is any integer, because
@@ -1569,6 +1583,8 @@ fn encode_refusal(refusal: protocol.Refusal) -> JsonValue {
       tagged("capacity_exhausted", [#("limit", json.Int(limit))])
     protocol.BudgetExhausted(limit:) ->
       tagged("budget_exhausted", [#("limit", json.Int(limit))])
+    protocol.Detached(running:) ->
+      tagged("detached", [#("running", json.Int(running))])
     protocol.VersionMismatch(supported:) ->
       tagged("version_mismatch", [#("supported", json.Int(supported))])
     protocol.WorkspaceMismatch(stored:) ->
@@ -1624,6 +1640,10 @@ fn decode_refusal(
     "budget_exhausted" -> {
       use limit <- result.map(nat_field(fields, "limit"))
       protocol.BudgetExhausted(limit:)
+    }
+    "detached" -> {
+      use running <- result.map(nat_field(fields, "running"))
+      protocol.Detached(running:)
     }
     "version_mismatch" -> {
       use supported <- result.map(int_field(fields, "supported"))
@@ -2385,6 +2405,24 @@ fn encode_content(content: state_object.Content) -> JsonValue {
     state_object.WithWorkingTree -> "with_working_tree"
     state_object.CommittedOnly -> "committed_only"
   })
+}
+
+/// Writes what the tree of an apply may hold.
+fn encode_ground(ground: state_object.Ground) -> JsonValue {
+  json.String(case ground {
+    state_object.CleanGround -> "clean"
+    state_object.KeptGround -> "kept"
+  })
+}
+
+/// Reads what the tree of an apply may hold.
+fn decode_ground(
+  value: JsonValue,
+) -> Result(state_object.Ground, CorruptionReport) {
+  enum_of(value, "ground", [
+    #("clean", state_object.CleanGround),
+    #("kept", state_object.KeptGround),
+  ])
 }
 
 /// Reads whether a capture reads the working tree.

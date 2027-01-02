@@ -62,8 +62,29 @@ pub type Note {
     said: String,
     /// When it was kept, in milliseconds since the epoch.
     at_ms: Int,
+    /// Whose words it rests on.
+    from: From,
   )
 }
+
+/// Whose message a note rests on. The two are counted and shown apart.
+pub type From {
+  /// A post of the owner's.
+  FromOwner
+
+  /// A message of somebody the owner lists, which is only what they said.
+  FromOther(
+    /// Who sent it, as the source names them.
+    sender: String,
+  )
+}
+
+/// The most notes of what others said. A new one beyond it takes the place of
+/// the oldest of them, and never of one of the owner's.
+pub const max_heard = 20
+
+/// The most characters of another's message that are copied beside a note.
+pub const max_heard_said = 500
 
 /// A value the router proposes for one of the project's settings.
 pub type Proposal {
@@ -261,7 +282,8 @@ pub const proposable_keys = [
 /// assert project_notebook.keepable(project_notebook.empty) == Ok(Nil)
 /// ```
 pub fn keepable(book: Notebook) -> Result(Nil, String) {
-  case list.length(book.notes) < max_notes {
+  // Only the owner's notes are counted. What others said has its own bound.
+  case list.count(book.notes, fn(note) { !heard(note) }) < max_notes {
     True -> Ok(Nil)
     False ->
       Error(
@@ -392,12 +414,20 @@ fn subject_of(word: String) -> Result(Subject, Nil) {
 /// // no longer holds `m-7`
 /// ```
 pub fn with(book: Notebook, written: Record) -> Notebook {
+  // Only the notebook's own records change it.
   case written {
     project_records.NoteKept(id:, text:, post:, said:, at_ms:) ->
       Notebook(
         ..book,
-        notes: list.append(book.notes, [Note(id:, text:, post:, said:, at_ms:)]),
+        notes: list.append(book.notes, [
+          Note(id:, text:, post:, said:, at_ms:, from: FromOwner),
+        ]),
       )
+    project_records.NoteHeard(id:, text:, post:, from:, said:, at_ms:) -> {
+      let note =
+        Note(id:, text:, post:, said:, at_ms:, from: FromOther(sender: from))
+      Notebook(..book, notes: evicted(list.append(book.notes, [note])))
+    }
     project_records.NoteDropped(id:, by: _) ->
       Notebook(
         ..book,
@@ -438,6 +468,25 @@ pub fn with(book: Notebook, written: Record) -> Notebook {
   }
 }
 
+/// The notes with the oldest of what others said dropped beyond `max_heard`.
+fn evicted(notes: List(Note)) -> List(Note) {
+  let over = list.count(notes, heard) - max_heard
+
+  // Notes are oldest first, so the first found is the one to go.
+  case over > 0, list.split_while(notes, fn(note) { !heard(note) }) {
+    True, #(before, [_, ..after]) -> evicted(list.append(before, after))
+    True, _ | False, _ -> notes
+  }
+}
+
+/// Whether a note rests on somebody else's words.
+fn heard(note: Note) -> Bool {
+  case note.from {
+    FromOther(_) -> True
+    FromOwner -> False
+  }
+}
+
 /// Takes a proposal off the waiting list, and remembers one that was declined.
 fn settled(
   book: Notebook,
@@ -472,13 +521,25 @@ fn settled(
 pub fn records(book: Notebook) -> List(Record) {
   let notes =
     list.map(book.notes, fn(note) {
-      project_records.NoteKept(
-        id: note.id,
-        text: note.text,
-        post: note.post,
-        said: note.said,
-        at_ms: note.at_ms,
-      )
+      case note.from {
+        FromOwner ->
+          project_records.NoteKept(
+            id: note.id,
+            text: note.text,
+            post: note.post,
+            said: note.said,
+            at_ms: note.at_ms,
+          )
+        FromOther(sender:) ->
+          project_records.NoteHeard(
+            id: note.id,
+            text: note.text,
+            post: note.post,
+            from: sender,
+            said: note.said,
+            at_ms: note.at_ms,
+          )
+      }
     })
 
   // A declined proposal is one that was made and then settled. They come before
