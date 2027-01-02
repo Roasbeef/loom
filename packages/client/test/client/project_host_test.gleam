@@ -1283,6 +1283,65 @@ pub fn a_commit_with_no_check_is_published_when_the_handover_says_so_test() {
   stop(handle)
 }
 
+// A worker moves its ticket only by reporting. One whose run ends after no
+// report, or after progress alone, is shown as blocked and not as working.
+pub fn a_worker_that_stops_without_saying_how_it_stands_is_blocked_test() {
+  list.each([[], [tools.Progress]], fn(said) {
+    let rig = rig("silent")
+    let handle = start(rig)
+    let assert Ok(_) = project_host.post(handle, "a", "fix a")
+    let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+    let worker = "session-" <> first_key("t-a")
+    let assert Ok(_) =
+      poll_until(fn() { string.contains(board_json(handle), worker) })
+    list.each(said, fn(status) {
+      let assert Ok(Nil) =
+        project_host.report(handle, worker, tools.WorkerReport(status, None))
+    })
+
+    project_host.worker_run_ended(handle, worker)
+    assert string.contains(board_json(handle), "person/blocked")
+
+    // The scanner's late copy of the progress report changes nothing.
+    project_host.replay_report(
+      handle,
+      worker,
+      tools.WorkerReport(tools.Progress, None),
+    )
+    assert string.contains(board_json(handle), "person/blocked")
+
+    // The worker's next live word does.
+    let assert Ok(Nil) =
+      project_host.report(
+        handle,
+        worker,
+        tools.WorkerReport(tools.Progress, None),
+      )
+    assert !string.contains(board_json(handle), "person/blocked")
+    stop(handle)
+  })
+}
+
+pub fn a_worker_that_asked_before_it_stopped_keeps_its_question_test() {
+  let rig = rig("asked-then-stopped")
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "fix a")
+  let assert Ok([tools.Applied]) = project_host.route(handle, [accept("a")])
+  let worker = "session-" <> first_key("t-a")
+  let assert Ok(_) =
+    poll_until(fn() { string.contains(board_json(handle), worker) })
+  let assert Ok(Nil) =
+    project_host.report(
+      handle,
+      worker,
+      tools.WorkerReport(tools.Waiting, Some("which branch?")),
+    )
+
+  project_host.worker_run_ended(handle, worker)
+  assert string.contains(board_json(handle), "person/answer")
+  stop(handle)
+}
+
 pub fn the_assignment_after_a_rested_one_takes_the_same_session_test() {
   let rig = rig("rested")
   let readings = process.new_subject()

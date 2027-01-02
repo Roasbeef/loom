@@ -173,10 +173,11 @@ pub fn a_project_runs_two_tickets_and_survives_a_restart_test() {
   let _ = post(daemon, project, "b", "fix b")
 
   // The router routes both, two workers start, and the scripted workers report.
+  // The second one says progress and its run ends, so its ticket is blocked.
   let before =
     await_tickets(daemon, project, fn(tickets) {
       stage_of(tickets, "fix a") == "person/answer"
-      && stage_of(tickets, "fix b") == "working"
+      && stage_of(tickets, "fix b") == "person/blocked"
     })
   assert ticket_titles(before) == ["fix a", "fix b"]
 
@@ -389,7 +390,7 @@ pub fn a_killed_daemons_lease_delays_the_reopen_without_failing_a_worker_test() 
   let before =
     await_tickets(daemon, project, fn(tickets) {
       stage_of(tickets, "fix a") == "person/answer"
-      && stage_of(tickets, "fix b") == "working"
+      && stage_of(tickets, "fix b") == "person/blocked"
     })
   let assert [first, second] = ticket_sessions(before)
   let held = [router, first, second]
@@ -484,7 +485,7 @@ pub fn a_graceful_stop_with_a_client_attached_fails_no_worker_test() {
   let before =
     await_tickets(daemon, project, fn(tickets) {
       stage_of(tickets, "fix a") == "person/answer"
-      && stage_of(tickets, "fix b") == "working"
+      && stage_of(tickets, "fix b") == "person/blocked"
     })
   let assert [first, second] = ticket_sessions(before)
 
@@ -916,7 +917,7 @@ pub fn a_signed_team_works_and_its_end_is_for_good_test() {
   // Each works on what the owner signed, in a clone that is not the owner's.
   let _ =
     await_tickets(daemon, second, fn(tickets) {
-      stage_of(tickets, "fix b") == "working"
+      stage_of(tickets, "fix b") == "person/blocked"
     })
   let _ =
     await_tickets(daemon, first, fn(tickets) {
@@ -1040,7 +1041,7 @@ pub fn a_team_whose_time_ran_out_with_the_daemon_down_ends_at_boot_test() {
   let assert [_, second] = made as "both are in it"
   let _ =
     await_tickets(daemon, second, fn(tickets) {
-      stage_of(tickets, "fix b") == "working"
+      stage_of(tickets, "fix b") == "person/blocked"
     })
   stop(daemon)
 

@@ -614,7 +614,7 @@ fn config_of(env: Env, project: catalogue.Project) -> project_host.Config {
     max_workers: env.max_workers,
     tick_ms: 2000,
     // A router reads the code and waits for its helpers inside one turn, and a
-    // turn that ends on its own says so at once (`router_signal`). The deadline
+    // turn that ends on its own says so at once (`run_signal`). The deadline
     // is only for a run that never ends, so it is longer than a helper's ten
     // minutes.
     router_turn_ms: 900_000,
@@ -2508,7 +2508,7 @@ pub fn seat(
             standing:,
             seam: projectseam.seam(find, handle.router_session, session),
             feed: scan_feed(standing, find, session),
-            run_ended: router_signal(standing, find),
+            run_ended: run_signal(standing, find, session),
             workspace: handle.workspace,
             jail:,
             script:,
@@ -2931,10 +2931,12 @@ fn works_here(local_work: project_settings.LocalWork) -> Result(Nil, String) {
 /// What a run end tells the project. A routine's says that its session may close.
 /// A router's is stamped with the time it
 /// happened so that the project can tell the end of the run that answered its
-/// current batch from the late end of an earlier one.
-fn router_signal(
+/// current batch from the late end of an earlier one. A worker's says whose run
+/// it was, so that one that stopped without saying how it stands is noticed.
+fn run_signal(
   standing: project_standing.Standing,
   find: projectseam.Finder,
+  session: String,
 ) -> Option(fn() -> Nil) {
   case standing {
     project_standing.Router(..) ->
@@ -2954,9 +2956,15 @@ fn router_signal(
           Error(Nil) -> Nil
         }
       })
-    project_standing.Worker(..)
-    | project_standing.Ordinary
-    | project_standing.Member(..) -> None
+    project_standing.Worker(..) ->
+      Some(fn() {
+        // A project that is not running keeps its ticket as it was.
+        case find() {
+          Ok(handle) -> project_host.worker_run_ended(handle, session)
+          Error(Nil) -> Nil
+        }
+      })
+    project_standing.Ordinary | project_standing.Member(..) -> None
   }
 }
 
