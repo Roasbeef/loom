@@ -49,6 +49,11 @@ A daemon that runs no project work itself runs its routines where its workers ru
 an executor can't be told which hosts were approved, and no shipped test starts two daemons
 and a routine.
 
+A router runs programs of its own with `run_program` (protocol-change/173), in the session that a
+routine without permissions would have. Left: no run has measured when a router writes one or how
+`loom-router-42` reads against 41, a program can't be given an MCP server or a host, and each call
+opens a session and builds the program from nothing.
+
 Step ten is protocol-change/165: `[[project.lookup]]` names read-only tools of an MCP server that
 the router may call (`client/project_lookup`, `client/project_lookup_tools`). Left: the web page does
 not show a tool that waits for the owner, the MCP library drops a tool's annotations, so one that says
