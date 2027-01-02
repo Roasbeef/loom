@@ -12027,7 +12027,7 @@ ordinary top-level worker session per ticket assignment
   must end the wake's turn first (`router_run_ended`). Tests: `project_news_host_test`.
 - The router's notes and proposed settings are `project_notebook.Notebook`, folded from the
   records `note`, `note_heard`, `note_dropped`, `proposed` and `proposal_settled`
-  (protocol-change/147, 174). **An owner's note needs a post of the owner's, to keep and to
+  (protocol-change/147, 175). **An owner's note needs a post of the owner's, to keep and to
   drop** (`direct.cited`). A note of what a listed sender said through a relay
   (`asking.heard_from`) is stored apart as `FromOther`, bounded by `max_heard`, and never
   drops an owner's. **A proposal changes nothing until `settle_proposal`**, which takes the path of the owner's own

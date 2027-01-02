@@ -456,7 +456,7 @@ pub type Record {
   )
 
   /// The router kept what somebody other than the owner said
-  /// (protocol-change/174). It is a record of its own, so that a build that
+  /// (protocol-change/175). It is a record of its own, so that a build that
   /// knows only the owner's notes refuses the ledger and never reads this one as
   /// the owner's.
   NoteHeard(

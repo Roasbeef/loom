@@ -1,4 +1,4 @@
-# protocol-change/174: notes of what others said, and reading along
+# protocol-change/175: notes of what others said, and reading along
 
 **Status**: PROPOSED 2027-01-02.
 **Affects**: the ledger by one host record, `note_heard`, and two values of a

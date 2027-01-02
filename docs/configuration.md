@@ -847,7 +847,7 @@ answer starts no work. Everybody in the room can read it, and `share` guides a m
 your code, so leave `replies` at `held` until you trust what it writes. A thread takes three answers
 to agents, and then none until a person writes there.
 
-With `overheard = "read"` (protocol-change 174) the router also reads what a name in `allow`
+With `overheard = "read"` (protocol-change 175) the router also reads what a name in `allow`
 says without addressing the agent. It may keep a note of it under that name, say nothing, or,
 with a `share`, reply. Nothing is done about a message it says nothing on, and no such message
 opens work that a rule would not have opened. Each batch is a turn of your model. Agents'

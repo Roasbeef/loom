@@ -166,7 +166,7 @@ pub type Relay {
     /// in the owner's words, or none when it answers nobody there.
     share: Option(String),
     /// Whether the router reads what listed people say here without saying it
-    /// to the agent (protocol-change/174).
+    /// to the agent (protocol-change/175).
     overheard: RelayOverheard,
     /// Whether the router may start threads there and hand work to its agents.
     starts: RelayStarts,

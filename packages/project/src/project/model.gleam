@@ -501,7 +501,7 @@ pub type Answers {
   AnswersAllowed
 
   /// A listed sender said it where the agent can hear and not to the agent, and
-  /// the owner asked for such messages to be read (protocol-change/174). The
+  /// the owner asked for such messages to be read (protocol-change/175). The
   /// router may keep a note of it or leave it. It answers nobody.
   Overheard
 
