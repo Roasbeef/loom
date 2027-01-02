@@ -227,6 +227,7 @@ fn silent() -> tools.Projects {
     routine: fn(_, _) { Error(unused) },
     start: fn(_, _) { Error(unused) },
     react: fn(_, _) { Ok(Nil) },
+    program: fn(_, _) { Error(unused) },
   )
 }
 
