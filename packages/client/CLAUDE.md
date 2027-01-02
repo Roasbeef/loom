@@ -8685,7 +8685,7 @@ below.
   `CloseOutcome`. The census is a type parameter the host never reads.
   `unknown_outcome_text` is the model's wording for a lost call and
   `did_not_run_text` the wording of a fenced one. `Attach` carries
-  `protocol.version` (6); the host refuses any other value with `VersionMismatch`.
+  `protocol.version` (10); the host refuses any other value with `VersionMismatch`.
   Version 6 added the state messages `StateCapture`, `StateChunk`, `StateStatus`,
   `StateFetch` and `StateApply`, the refusal `NoStates`, `RemoteCensus.states`
   (`Moves` or `Stays(reason)`, from the helper's health and a resolved Git
@@ -8696,7 +8696,9 @@ below.
   capture with nothing beyond its base). `StateApply` names a state the node's
   store holds, is fenced like `StateCapture`, and answers the tip it checked out
   or `ExecutorFault(reason)` for a workspace that refused it; only a worktree-mode
-  workspace takes one. Its run is not cancelled when the requester exits
+  workspace takes one. Version 10 added its `state_object.Ground`: `CleanGround` refuses a
+  tree with changes, `KeptGround` keeps what the session added (`session_states.renew`, for a
+  routine only, where `apply` stays the one before the first turn). Its run is not cancelled when the requester exits
   (`host.to_completion`), because a checkout cut off half way leaves a tree with
   changes that every resend would refuse.
   `Plane.state` is an optional `host.Capturing` (a `capture` and an `apply`
@@ -11971,7 +11973,7 @@ ordinary top-level worker session per ticket assignment
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
   gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
-  `note`, `propose_setting`, `remind` and `routine` with the
+  `note`, `propose_setting`, `remind`, `routine` and `run_program` with the
   built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -12059,7 +12061,20 @@ ordinary top-level worker session per ticket assignment
   session must not be able to forge that origin. Everything else about the session follows
   from the standing `Routine`: `project_standing.routine_tools` (the ceiling),
   `serve.routine_sandbox` and `routine_network` (the jail), and `serve.session_side_work`,
-  which turns off work that would ask a model. Tests: `project_routines_test`,
+  which turns off work that would ask a model. Under refused local work it runs at
+  `workers_on` instead (protocol-change/172): `project_host.routine_place` and `routine_fits`
+  decide, `project_start.run_routine_elsewhere` keeps **one session and one worktree** for
+  the routine's life (request key suffix `:elsewhere`, binding `seq` 1),
+  `project_remote.renew` brings the tree to the project's commit on `KeptGround`, and
+  `routine_script.Write` saves `run.json` before `Call`, from the run's message. The commit
+  last sent is noted in `<routine>.sent`; `serve.confinement_of` gives it no network. The
+  router's `run_program` uses the same session kind under the routine id `project_program.id`
+  (protocol-change/173). `project_program.Desk` is the one seat, held by the actor in memory:
+  the next program starts only once the session of the one before has stopped, because a
+  session runs the program it was **built** with. **Never give a router a tool named
+  `code_mode`**: `tool_placement` sends that name to the session's own workspace, whatever is
+  registered under it. Tests: `project_program_test`,
+  `project_remote_test`, `project_routines_test`,
   `routine_script_test`, `project_routine_host_test`, `project_jail_test` and
   `project_daemon_test`.
 - A lookup (protocol-change/165) is a read-only tool of an MCP server that the owner lets one
@@ -12206,7 +12221,7 @@ ordinary top-level worker session per ticket assignment
   `SessionOnly` (`project_start.domain_scope`). Tests: `project_remote_test` (real executor
   host) and `project_elsewhere_test` (the actor).
 - No project work here (protocol-change/167): `[project] local_work = "refused"` is
-  `project_settings.LocalWork` in `Policy`. `project_start.seat` refuses a worker here and a routine,
+  `project_settings.LocalWork` in `Policy`. `project_start.seat` refuses a worker or a routine here,
   `may_run` refuses `runs: here`, `local_refusal` refuses a held check, setup or `here`, `in_force`
   masks held ones, and `new_session` fails such a worker at once. A new way to run a program for a
   project on this machine must ask `Policy.local_work`.

@@ -231,7 +231,7 @@ pub fn capture_committed(
 /// ## Examples
 ///
 /// ```gleam
-/// // state_capture.apply(capturer, state, "/srv/repo", "/state/worktrees/repo/s-1", "s-1")
+/// // state_capture.apply(capturer, state, "/srv/repo", "/state/worktrees/repo/s-1", "s-1", state_object.CleanGround)
 /// ```
 pub fn apply(
   capturer: Capturer,
@@ -239,13 +239,14 @@ pub fn apply(
   repository: String,
   worktree: String,
   session: String,
+  ground: state_object.Ground,
 ) -> Result(String, String) {
   use found <- result.try(stored(capturer, state))
   state_apply.apply(
     capturer.git,
     found.path,
     found.state,
-    state_apply.Reset(repository:, worktree:, session:),
+    state_apply.Reset(repository:, worktree:, session:, ground:),
   )
   |> result.map(fn(applied) { applied.tip })
 }

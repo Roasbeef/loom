@@ -33,11 +33,13 @@
 ////
 //// ## Flow
 ////
-//// `put` → (the worker works) → `bring` → `land`
+//// `put` → (the worker works) → `bring` → `land`, and `renew` before each run of a routine
 ////
 //// 1. `put` bundles the clone's start with its whole history, sends it to the
 ////    executor's store and has the executor check it out in the session's tree.
-//// 2. `bring` asks the executor for the commits made on top of that start,
+//// 2. `renew` is the same for a routine, whose session stays from one run to the
+////    next: it sends what the project gained since the last one (protocol-change/172).
+//// 3. `bring` asks the executor for the commits made on top of that start,
 ////    fetches them into this machine's store and moves the clone's `HEAD` to them.
 
 import client/project_repo
@@ -50,6 +52,7 @@ import client/state_object.{type State}
 import client/state_store
 import client/state_transfer
 import client/worktrees.{type Worktrees}
+import gleam/bool
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
@@ -118,6 +121,105 @@ pub fn put(
       Error(
         "the executor `" <> states.executor <> "` checked out another commit",
       )
+  }
+}
+
+/// Brings a routine's tree on its executor to the commit the project's checkout is
+/// at, and answers that commit. The files the routine added stay.
+///
+/// `sent` is the commit an earlier call answered. Only what came after it is
+/// sent, because a store keeps every bundle for days and has a limit: the whole
+/// history of a large project before every run would fill it, and then no worker
+/// could start either. The whole history goes when there is no such commit, when
+/// the project was moved back behind it, and when the executor no longer has it.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_remote.renew(node, "/work/project", None, states) -> Ok("1f0c...")
+/// ```
+pub fn renew(
+  node: StateNode,
+  project: String,
+  sent: Option(String),
+  states: SessionStates,
+) -> Result(String, String) {
+  use Nil <- result.try(states.fit)
+  use #(capturer, store) <- result.try(means(node))
+  let crossing = crossed(capturer, store, project, _, states)
+
+  // What the other side answers decides whether the whole history is worth a try.
+  let outcome = case sent {
+    None -> crossing(state_object.Full)
+    Some(base) ->
+      case since(crossing, base, states) {
+        Error(session_states.Final(..)) -> crossing(state_object.Full)
+        settled -> settled
+      }
+  }
+
+  result.map_error(outcome, fn(failure) { failure.reason })
+}
+
+/// Sends what the project gained after `base`. When it gained nothing, the tree is
+/// asked whether it is still there: an executor that lost its disk made the tree
+/// again from a checkout of its own, and that would pass for the project's.
+fn since(
+  crossing: fn(state_object.Basis) -> Result(String, session_states.Failure),
+  base: String,
+  states: SessionStates,
+) -> Result(String, session_states.Failure) {
+  use tip <- result.try(crossing(state_object.Thin(base)))
+  use <- bool.guard(when: tip != base, return: Ok(tip))
+  use found <- result.try(states.capture(
+    state_object.Thin(base),
+    state_object.CommittedOnly,
+  ))
+
+  // No commit beyond the base means that the tree's `HEAD` is the base.
+  case found {
+    None -> Ok(base)
+    Some(_) ->
+      Error(session_states.Final("the routine's tree has other commits"))
+  }
+}
+
+/// One crossing for a routine: captures the project's commits against a basis and
+/// has the executor check them out. With nothing beyond a thin basis it sends
+/// nothing and answers the basis.
+fn crossed(
+  capturer: state_capture.Capturer,
+  store: state_store.Store,
+  project: String,
+  basis: state_object.Basis,
+  states: SessionStates,
+) -> Result(String, session_states.Failure) {
+  // A checkout that no longer follows from the basis is refused by the capture.
+  use captured <- result.try(
+    state_capture.capture_committed(
+      capturer,
+      project,
+      repository_snapshot.Primary,
+      basis,
+    )
+    |> result.map_error(session_states.Final),
+  )
+
+  // Nothing beyond a thin basis means that the other side has it all.
+  case captured, basis {
+    None, state_object.Thin(base) -> Ok(base)
+    None, state_object.Full ->
+      Error(session_states.Final("the project's checkout has no commit to send"))
+    Some(state), _ -> {
+      use Nil <- result.try(
+        delivered(
+          state_transfer.send(store, state.hash, states.link),
+          "sending the project to `" <> states.executor <> "`",
+        )
+        |> result.map_error(session_states.Later),
+      )
+      states.renew(state)
+    }
   }
 }
 

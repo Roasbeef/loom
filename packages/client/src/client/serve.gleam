@@ -157,6 +157,7 @@ import client/project_jail
 import client/project_lookup
 import client/project_lookup_tools
 import client/project_packs
+import client/project_program
 import client/project_routines
 import client/project_scan
 import client/project_standing
@@ -5277,6 +5278,10 @@ fn assemble_in(
     // there is no collision to refuse and no override to perform.
     |> contributions.deactivate(settings.deactivated_tools)
     |> project_shaped(settings.project, peers.tools(peer_wiring))
+    |> list.append(
+      program_tools(settings.project)
+      |> contributions.deactivate(settings.deactivated_tools),
+    )
     |> list.append(lookup_tools(settings.project, mcp_layer, logger))
     |> list.append(
       file_tools(settings.project_files, settings.project)
@@ -7594,7 +7599,8 @@ fn project_history(
 /// `project_standing.router_builtins` and gains its project
 /// tools. Everything else goes, which removes `bash`, `code_mode` and every
 /// extension at the source: a tool that was never registered cannot be
-/// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the
+/// activated, called, or reached by a capability. Its `run_program` runs in
+/// another session (`client/project_program`). A worker keeps the rest and loses the peer tools and the
 /// `agent_*` tools, because it talks to the project through its report and to
 /// nothing else, and gains its two project tools. A routine keeps the built-ins
 /// that its approval names and gains nothing.
@@ -7643,6 +7649,25 @@ fn project_shaped(
           ])
         }
       }
+  }
+}
+
+/// The tool a router runs programs with (protocol-change/173). It is added after the
+/// registry is shaped, so that the owner can deactivate it by name.
+fn program_tools(
+  project: Option(project_standing.Seat),
+) -> List(contributions.Contribution) {
+  case project {
+    Some(project_standing.Seat(standing: project_standing.Router(..), seam:, ..)) -> [
+      contributions.Contribution(contributions.BuiltIn, [
+        project_tools.program_tool(
+          project_program.seams(),
+          project_program.bounds(),
+          seam.program,
+        ),
+      ]),
+    ]
+    Some(project_standing.Seat(..)) | None -> []
   }
 }
 
@@ -7801,7 +7826,8 @@ fn lookup_tools(
 
 /// Brings the lookup tools of a router's strand in line with those registered. The
 /// strand's list is written when the router is first opened, and the owner may name
-/// a tool, drop one, or accept a changed one, any time after that. The router's own
+/// a tool, drop one, or accept a changed one, any time after that. So may they turn
+/// `run_program` on again. The router's own
 /// tools are left as they are, even one that this open did not register, such as
 /// `request_machine` while there is no other machine: it may be back at the next.
 fn refit_lookups(
@@ -7833,7 +7859,10 @@ fn refit_lookups(
           list.contains(registered, name) || list.contains(own, name)
         })
       let named =
-        list.filter(lookup_names(project), list.contains(registered, _))
+        list.filter(
+          [project_tools.program_tool_name, ..lookup_names(project)],
+          list.contains(registered, _),
+        )
       let wanted = list.unique(list.append(kept, named))
 
       // Most opens find nothing to change.
@@ -8333,6 +8362,11 @@ pub fn confinement_of(
     // A router reads its own workspace and nothing past it, here or anywhere.
     Some(project_standing.Seat(standing: project_standing.Router(..), ..)), _ ->
       protocol.WorkspaceOnly
+
+    // The hosts a routine was approved for can't be told to another machine, and
+    // its whole network was never approved (protocol-change/172).
+    Some(project_standing.Seat(standing: project_standing.Routine(..), ..)), _
+    -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkOff -> protocol.NoNetwork
     Some(_), catalog.ToolNetworkFull
     | Some(_), catalog.ToolNetworkProxy(..)

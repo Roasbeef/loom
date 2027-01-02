@@ -194,7 +194,14 @@ fn apply(
   let reply = process.new_subject()
   address.deliver(
     at,
-    protocol.StateApply(session: "s1", incarnation:, token:, state:, reply:),
+    protocol.StateApply(
+      session: "s1",
+      incarnation:,
+      token:,
+      state:,
+      ground: state_object.CleanGround,
+      reply:,
+    ),
   )
   let assert Ok(answer) = process.receive(reply, 5000)
     as "the host answers an apply"
@@ -205,7 +212,7 @@ fn apply(
 // left the state messages as version 6 made them. Versions 8 and 9 are the
 // session's limits (protocol-change/148 and 155) and leave them alone too.
 pub fn the_vocabulary_is_at_version_nine_test() {
-  assert protocol.version == 9
+  assert protocol.version == 10
 }
 
 pub fn an_attach_from_a_version_five_peer_is_refused_test() {
@@ -331,7 +338,7 @@ pub fn a_capture_is_fenced_and_runs_the_planes_capture_test() {
           Full, _ -> Error("the repository has a submodule")
         }
       },
-      apply: fn(state) {
+      apply: fn(state, _ground) {
         case state.dirty {
           Clean -> Ok(state.tip)
           Dirty -> Error("the tree holds changes")
@@ -391,12 +398,15 @@ pub fn an_apply_is_fenced_and_runs_the_planes_apply_test() {
   let probe = fixtures.probe(fixtures.Open)
   let base = fixtures.factory(probe, fixtures.AsksNothing, protocol.AllRetired)
   let capturing =
-    host.Capturing(capture: fn(_basis, _content) { Ok(None) }, apply: fn(state) {
-      case state.dirty {
-        Clean -> Ok(state.tip)
-        Dirty -> Error("the tree holds changes")
-      }
-    })
+    host.Capturing(
+      capture: fn(_basis, _content) { Ok(None) },
+      apply: fn(state, _ground) {
+        case state.dirty {
+          Clean -> Ok(state.tip)
+          Dirty -> Error("the tree holds changes")
+        }
+      },
+    )
   let factory = fn(spec) {
     case base(spec) {
       Ok(plane) -> Ok(host.Plane(..plane, state: Some(capturing)))
@@ -516,17 +526,20 @@ pub fn two_applies_of_one_state_to_a_scope_share_one_checkout_test() {
   // The plane's checkout takes as long as the test lets it, and counts how many
   // times it is run.
   let capturing =
-    host.Capturing(capture: fn(_basis, _content) { Ok(None) }, apply: fn(state) {
-      cell.update(calls, fn(held) { held + 1 })
-      let _ =
-        poll.until(within: 10_000, every: 5, attempt: fn() {
-          case cell.get(released) {
-            True -> poll.Done(Nil)
-            False -> poll.Retry
-          }
-        })
-      Ok(state.tip)
-    })
+    host.Capturing(
+      capture: fn(_basis, _content) { Ok(None) },
+      apply: fn(state, _ground) {
+        cell.update(calls, fn(held) { held + 1 })
+        let _ =
+          poll.until(within: 10_000, every: 5, attempt: fn() {
+            case cell.get(released) {
+              True -> poll.Done(Nil)
+              False -> poll.Retry
+            }
+          })
+        Ok(state.tip)
+      },
+    )
   let factory = fn(spec) {
     case base(spec) {
       Ok(plane) -> Ok(host.Plane(..plane, state: Some(capturing)))
@@ -546,6 +559,7 @@ pub fn two_applies_of_one_state_to_a_scope_share_one_checkout_test() {
       incarnation: 0,
       token: <<1>>,
       state: wanted,
+      ground: state_object.CleanGround,
       reply: first,
     ),
   )
@@ -568,6 +582,7 @@ pub fn two_applies_of_one_state_to_a_scope_share_one_checkout_test() {
       incarnation: 0,
       token: <<1>>,
       state: wanted,
+      ground: state_object.CleanGround,
       reply: second,
     ),
   )
@@ -595,14 +610,17 @@ pub fn an_apply_that_crashes_clears_its_key_and_the_next_apply_runs_test() {
 
   // The plane's checkout raises the first time and works the second.
   let capturing =
-    host.Capturing(capture: fn(_basis, _content) { Ok(None) }, apply: fn(state) {
-      let before = cell.get(calls)
-      cell.update(calls, fn(held) { held + 1 })
-      case before {
-        0 -> panic as "the checkout raised"
-        _ -> Ok(state.tip)
-      }
-    })
+    host.Capturing(
+      capture: fn(_basis, _content) { Ok(None) },
+      apply: fn(state, _ground) {
+        let before = cell.get(calls)
+        cell.update(calls, fn(held) { held + 1 })
+        case before {
+          0 -> panic as "the checkout raised"
+          _ -> Ok(state.tip)
+        }
+      },
+    )
   let factory = fn(spec) {
     case base(spec) {
       Ok(plane) -> Ok(host.Plane(..plane, state: Some(capturing)))

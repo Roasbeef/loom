@@ -892,7 +892,14 @@ fn apply_in(
   let token = surface.token(joined)
   let asked =
     surface.ask_within(joined, apply_within_ms, fn(reply) {
-      protocol.StateApply(session:, incarnation:, token:, state:, reply:)
+      protocol.StateApply(
+        session:,
+        incarnation:,
+        token:,
+        state:,
+        ground: state_object.CleanGround,
+        reply:,
+      )
     })
 
   // The answer of the executor, or the silence that ended the wait.
@@ -932,23 +939,28 @@ pub fn states_over(
   joined: surface.Surface(RemoteCensus),
   remote: RemoteCensus,
 ) -> SessionStates {
+  // The two ways to put a state in differ in one field of the request.
+  let applying = fn(state, ground) {
+    surface.ask_within(joined, state_repair_ms, fn(reply) {
+      protocol.StateApply(
+        session:,
+        incarnation: surface.incarnation(joined),
+        token: surface.token(joined),
+        state:,
+        ground:,
+        reply:,
+      )
+    })
+    |> answered(executor)
+  }
+
   SessionStates(
     executor:,
     branch: "loom/" <> session,
     link: state_link.via_host(at, state_question_ms),
     fit: state_fitness(executor, remote),
-    apply: fn(state) {
-      surface.ask_within(joined, state_repair_ms, fn(reply) {
-        protocol.StateApply(
-          session:,
-          incarnation: surface.incarnation(joined),
-          token: surface.token(joined),
-          state:,
-          reply:,
-        )
-      })
-      |> answered(executor)
-    },
+    apply: applying(_, state_object.CleanGround),
+    renew: applying(_, state_object.KeptGround),
     capture: fn(basis, content) {
       surface.ask_within(joined, state_repair_ms, fn(reply) {
         protocol.StateCapture(

@@ -34,6 +34,7 @@ import host/bootstrap
 import simplifile
 import support/clock_dial
 import support/project_ports
+import tools/project as tools
 
 /// The first seed. The others follow it.
 const seed = 20_261_231
@@ -344,7 +345,13 @@ fn finish(
   run: Int,
   outcome: project_routines.Outcome,
 ) -> World {
-  project_host.routine_finished(world.handle, id, run, outcome)
+  project_host.routine_finished(
+    world.handle,
+    id,
+    run,
+    outcome,
+    tools.Reported(""),
+  )
   let world = with_session(world, id, Open(None))
   let going =
     project_routines.find(routines(world), id)

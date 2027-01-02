@@ -107,7 +107,8 @@ const worker_model = "worker-1"
 const router_tools = [
   "agent_spawn", "agent_wait", "fs_read", "grep", "history_search", "note",
   "project_file_read", "project_files", "project_read", "propose_setting",
-  "react", "remind", "reply", "route", "routine", "say", "start", "ticket",
+  "react", "remind", "reply", "route", "routine", "run_program", "say", "start",
+  "ticket",
 ]
 
 /// What the scripted model saw or was asked, in the order it happened.
@@ -2433,7 +2434,13 @@ fn respond(body: String, seen: Subject(Seen)) -> String {
         True -> process.send(seen, Heard(request.last_text))
         False -> Nil
       }
-      route_turn(request)
+      case string.split_once(request.last_raw, "\"tool_use_id\":\"program-") {
+        Ok(#(_, rest)) -> {
+          process.send(seen, Heard(rest))
+          answered(string.slice(rest, 0, 2))
+        }
+        Error(Nil) -> program_or_route(request)
+      }
     }
     False, False ->
       case string.contains(request.last_text, "INFER-ASKED") {
@@ -2441,6 +2448,39 @@ fn respond(body: String, seen: Subject(Seen)) -> String {
         False -> worker_turn(request, seen)
       }
   }
+}
+
+// Runs the program that a post of the owner's holds between two marks, which also
+// name the post. Any other request is routed.
+fn program_or_route(request: Request) -> String {
+  let found = {
+    use #(_, rest) <- result.try(string.split_once(
+      request.last_text,
+      "PROGRAM ",
+    ))
+    string.split_once(rest, "END-PROGRAM")
+  }
+  case found {
+    Error(Nil) -> route_turn(request)
+    Ok(#(text, _)) ->
+      tool_turn(
+        "program-" <> string.slice(text, 0, 2),
+        "run_program",
+        json.Object([#("program", json.String(string.drop_start(text, 2)))]),
+      )
+  }
+}
+
+fn answered(subject: String) -> String {
+  tool_turn(
+    "told-" <> subject,
+    "reply",
+    json.Object([
+      #("subject", json.String(subject)),
+      #("purpose", json.String("answer")),
+      #("text", json.String("It ran.")),
+    ]),
+  )
 }
 
 // Answers a program's one question. A request that carries a tool, or text that is
@@ -3351,6 +3391,109 @@ pub fn a_routine_runs_an_approved_program_without_a_model_test() {
   stop(daemon)
   process.trap_exits(False)
 }
+
+// A router writes programs and nobody approves them, so they run in a session apart
+// from it: real programs, in a real jail, whose whole end the router reads. They
+// leave files for each other and can't write to the project, start an agent or ask a
+// model.
+pub fn a_router_runs_programs_of_its_own_apart_from_itself_test() {
+  let seed =
+    filepath.directory_name(filepath.directory_name(here()))
+    <> "/build/codemode-seed"
+  let assert Ok(True) = simplifile.is_directory(seed)
+    as "build/codemode-seed is missing: run make codemode-seed"
+  process.trap_exits(True)
+  let scratch = scratch("project-program")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let owners = project_rig.digest(repository)
+  let seen = process.new_subject()
+  let sockets = here() <> "/build/run"
+  let assert Ok(Nil) = bootstrap.ensure_private_directory(sockets)
+    as "the socket directory is made"
+  let settings =
+    serve.Settings(
+      ..settings(seen),
+      codemode_seed: seed,
+      codemode_seams: codemode.BothSeams,
+      codemode_sockets: Some(sockets),
+    )
+  let daemon = boot_with(scratch <> "/state", settings)
+  let project =
+    text_of(
+      command(daemon, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+
+  // Each is one post, and the router answers it with what its program did.
+  let ask = fn(id, source) {
+    post(daemon, project, id, "PROGRAM " <> id <> source <> "END-PROGRAM")
+  }
+  let strays = string.replace(straying, "PROJECT", repository)
+  let _ = ask("p1", strays)
+  assert unheard(seen, ["strayed: kept"], 0) == #([], 0)
+
+  // What one program left is there for the next, whose session is a new one.
+  let _ = ask("p2", string.replace(peeking, "FILE", "planted"))
+  assert unheard(seen, ["PROGRAM-SAW mine"], 0) == #([], 0)
+
+  // The router has to read the compiler's words to mend a program.
+  let _ = ask("p3", "pub fn main() { no_such_thing() }")
+  assert unheard(seen, ["no_such_thing"], 0) == #([], 0)
+  assert project_rig.moved(owners, project_rig.digest(repository)) == ""
+  stop(daemon)
+  process.trap_exits(False)
+}
+
+// An owner can keep the tool from a router, and give it back to the same one later.
+pub fn a_router_goes_without_programs_where_they_are_disabled_test() {
+  process.trap_exits(True)
+  let scratch = scratch("project-no-program")
+  let repository = worktree_rig.repository(scratch <> "/repo")
+  let seen = process.new_subject()
+  let settings = settings(seen)
+  let without =
+    boot_with(
+      scratch <> "/state",
+      serve.Settings(..settings, deactivated_tools: ["run_program"]),
+    )
+  let project =
+    text_of(
+      command(without, "projects.create", [
+        #("workspace", json.String(repository)),
+        #("name", json.String("repo")),
+      ]),
+      "project",
+    )
+  let _ = post(without, project, "n2", "how many items wait?")
+  assert until_asked(seen)
+    == list.filter(router_tools, fn(name) { name != "run_program" })
+  let _ = await_entries(without, project, 2)
+  stop(without)
+  let _ = drain(seen)
+
+  let with = boot_with(scratch <> "/state", settings)
+  project_start.reopen(with.env)
+  let _ = post(with, project, "n3", "hello")
+  assert until_asked(seen) == router_tools
+  stop(with)
+  process.trap_exits(False)
+}
+
+// Says what is in a file of its directory.
+const peeking =
+  "import cap/fs
+import cap/report
+
+pub fn main() -> report.Outcome {
+  case fs.read(\"FILE\") {
+    Ok(text) -> report.text(\"PROGRAM-SAW \" <> text)
+    Error(error) -> report.failure(fs.error_text(error))
+  }
+}
+"
 
 // Waits until a run of a routine is over and answers its word and text.
 fn until_ran(

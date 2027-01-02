@@ -384,9 +384,15 @@ fn state_outbound(message: HostMessage(RemoteCensus)) -> Outbound {
         owner_of(reply),
       )
 
-    protocol.StateApply(session:, incarnation:, token:, state:, reply:) ->
+    protocol.StateApply(session:, incarnation:, token:, state:, ground:, reply:) ->
       sent(
-        untrusted_wire.StateApplyRequest(session:, incarnation:, token:, state:),
+        untrusted_wire.StateApplyRequest(
+          session:,
+          incarnation:,
+          token:,
+          state:,
+          ground:,
+        ),
         ApplyReply(reply),
         owner_of(reply),
       )
@@ -1170,11 +1176,17 @@ fn ledger_ask(
         untrusted_wire.CaptureAnswered,
         untrusted_wire.CaptureAnswered(Error(fault)),
       )
-    untrusted_wire.StateApplyRequest(session:, incarnation:, token:, state:) ->
+    untrusted_wire.StateApplyRequest(
+      session:,
+      incarnation:,
+      token:,
+      state:,
+      ground:,
+    ) ->
       asked_host(
         host,
         connection,
-        protocol.StateApply(session, incarnation, token, state, _),
+        protocol.StateApply(session, incarnation, token, state, ground, _),
         untrusted_wire.ApplyAnswered,
         untrusted_wire.ApplyAnswered(Error(fault)),
       )

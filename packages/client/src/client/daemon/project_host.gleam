@@ -70,6 +70,7 @@ import client/project_notebook
 import client/project_overrides.{type Change, type View}
 import client/project_place.{type Place}
 import client/project_poller
+import client/project_program
 import client/project_publish
 import client/project_reactions
 import client/project_records.{
@@ -488,6 +489,8 @@ pub type RoutineRun {
     now_ms: Int,
     /// When the run before it began, or none for the first.
     last_ms: Option(Int),
+    /// Where it runs. A routine that has run on another machine already stays there.
+    place: Place,
   )
 }
 
@@ -757,7 +760,21 @@ pub opaque type Message {
   RoutineLaunched(id: String, run: Int, answer: Result(String, String))
 
   /// A run's program came to its end. It comes from the routine's session.
-  RoutineFinished(id: String, run: Int, outcome: project_routines.Outcome)
+  /// A routine is judged by its outcome, and the router's own program is answered
+  /// with what it showed.
+  RoutineFinished(
+    id: String,
+    run: Int,
+    outcome: project_routines.Outcome,
+    shown: tools.ProgramEnd,
+  )
+
+  /// The router runs a program of its own and waits for its end
+  /// (protocol-change/173).
+  RunProgram(
+    wanted: tools.ProgramWanted,
+    reply: Subject(Result(tools.ProgramEnd, tools.Refusal)),
+  )
 
   /// The turn that ran a routine is over, so its session may close.
   RoutineRested(id: String)
@@ -1053,6 +1070,9 @@ type Host {
     /// starts a run, because the stop would end it. Memory only: a stop belongs to
     /// a task that ends with the actor.
     routines_resting: Dict(String, Int),
+    /// The one place a program of the router's runs in. Memory only, since a
+    /// restart ends the tool call that waits.
+    program: project_program.Desk,
     /// The emoji on the project's messages, folded from `Reacted` records
     /// (protocol-change/152).
     reactions: project_reactions.Reactions,
@@ -1890,6 +1910,7 @@ fn rebuilt(
       routines: [],
       routine_sessions: dict.new(),
       routines_resting: dict.new(),
+      program: project_program.Free,
       reactions: project_reactions.empty(),
       revision: 0,
       building: None,
@@ -2369,13 +2390,29 @@ fn handle(host: Host, message: Message) -> actor.Next(Host, Message) {
     }
     RoutineLaunched(id, run, answer) ->
       actor.continue(routine_launched(host, id, run, answer))
-    RoutineFinished(id, run, outcome) ->
-      actor.continue(routine_ended(host, id, run, outcome))
-    RoutineRested(id) -> actor.continue(routine_rested(host, id))
-    RoutineStopped(id) ->
-      actor.continue(
-        Host(..host, routines_resting: dict.delete(host.routines_resting, id)),
-      )
+    RoutineFinished(id, run, outcome, shown) ->
+      actor.continue(case id == project_program.id {
+        True -> program_ended(host, run, Ok(shown))
+        False -> routine_ended(host, id, run, outcome)
+      })
+    RoutineRested(id) ->
+      actor.continue(case id == project_program.id {
+        True -> program_rested(host)
+        False -> routine_rested(host, id)
+      })
+    RoutineStopped(id) -> {
+      let next =
+        Host(..host, routines_resting: dict.delete(host.routines_resting, id))
+      actor.continue(case id == project_program.id {
+        True -> program_closed(next)
+        False -> next
+      })
+    }
+    RunProgram(wanted, reply) ->
+      actor.continue(run_program_now(
+        host,
+        project_program.Asked(wanted:, reply:),
+      ))
     TakeNote(act, reply) -> {
       let #(next, answer) = note_now(host, act)
       process.send(reply, answer)
@@ -2524,6 +2561,7 @@ fn tick(host: Host) -> Host {
   |> give_up_silent(now)
   |> weigh_when_due(now)
   |> run_routines(now)
+  |> mind_program(now)
   |> perform_due
   |> compare_when_due(now)
 }
@@ -4530,6 +4568,7 @@ fn propose_routine(
 ) -> Result(#(Host, String), String) {
   use program <- result.try(project_routines.drafted(host.routines, by, draft))
   use Nil <- result.try(routine_script.readable(program.source))
+  use Nil <- result.try(routine_fits(host, program))
 
   // The line number never comes twice, so it makes the routine's id.
   let id = "c-" <> int.to_string(host.last_seq + 1)
@@ -4560,11 +4599,50 @@ fn make_routine(
 /// may run, so no session of it is ever built without one.
 fn approve_routine(host: Host, id: String, by: String) -> Result(Host, String) {
   use found <- result.try(known_routine(host, id))
+  use Nil <- result.try(routine_fits(host, found.program))
   host.ports.remember_routine(id, found.program)
   record(
     host,
     project_records.RoutineApproved(id:, by:, at_ms: host.ports.now_ms()),
   )
+}
+
+/// Where the project's routines run: on this machine, unless the owner's file says
+/// that it runs no project work. Then they go where the workers go
+/// (protocol-change/172).
+fn routine_place(host: Host) -> Place {
+  case host.config.policy.local_work {
+    LocalWorkAllowed -> project_place.Here
+    LocalWorkRefused -> host.config.policy.place
+  }
+}
+
+/// Whether a program could run where this project's routines run. It is asked when
+/// one is proposed and when it is approved, so that nobody approves a schedule of
+/// failures.
+///
+/// A machine elsewhere is told to give a session its whole network or none
+/// (protocol-change/148). It can't be told which hosts were approved, so a routine
+/// there gets none.
+fn routine_fits(
+  host: Host,
+  program: project_routines.Program,
+) -> Result(Nil, String) {
+  case host.config.policy.local_work, routine_place(host), program.hosts {
+    LocalWorkAllowed, _, _ -> Ok(Nil)
+    LocalWorkRefused, project_place.Here, _ ->
+      Error(
+        project_settings.no_local_work
+        <> ", and the project names no other machine for it; set `workers_on` first",
+      )
+    LocalWorkRefused, _, [] -> Ok(Nil)
+    LocalWorkRefused, place, [_, ..] ->
+      Error(
+        "this project's routines run on `"
+        <> project_place.word(place)
+        <> "`, where they have no network, so a routine may name no hosts",
+      )
+  }
 }
 
 fn known_routine(host: Host, id: String) -> Result(Routine, String) {
@@ -4665,6 +4743,7 @@ fn run_routine(host: Host, routine: Routine, now: Int) -> Host {
           run:,
           now_ms: now,
           last_ms:,
+          place: routine_place(host),
         )
       let inbox = host.inbox
       let start = host.ports.run_routine
@@ -4713,6 +4792,13 @@ fn routine_launched(
       Host(
         ..host,
         routine_sessions: dict.insert(host.routine_sessions, session, #(id, run)),
+        program: project_program.opened(host.program, run),
+      )
+    Error(reason) if id == project_program.id ->
+      program_ended(
+        host,
+        run,
+        Error(tools.Unavailable("the program did not start: " <> reason)),
       )
     Error(reason) -> {
       log.warn(host.ports.logger, "project.routine_not_started", [
@@ -4794,6 +4880,12 @@ fn rest_routine(host: Host, id: String) -> Host {
 fn close_running_routines(host: Host) -> Nil {
   list.filter(host.routines, project_routines.is_going)
   |> list.each(fn(routine) { host.ports.rest_routine(routine.id) })
+
+  // The router's program has no line in the ledger to be found by.
+  case host.program {
+    project_program.Free -> Nil
+    project_program.Busy(..) -> host.ports.rest_routine(project_program.id)
+  }
 }
 
 /// Gives up the run whose session ended under it. The end of a session the host
@@ -4803,17 +4895,165 @@ fn routine_session_lost(host: Host, session: String, why: String) -> Host {
   case dict.get(host.routine_sessions, session) {
     // A session that is no routine's ends nothing.
     Error(Nil) -> host
-    Ok(#(id, run)) ->
-      routine_ended(
+    Ok(#(id, run)) -> {
+      let next =
         Host(
           ..host,
           routine_sessions: dict.delete(host.routine_sessions, session),
-        ),
-        id,
-        run,
-        project_routines.Lost("the routine's session ended: " <> why),
-      )
+        )
+
+      // The router's program is not in the ledger, so its caller is told.
+      case id == project_program.id {
+        True ->
+          program_ended(
+            next,
+            run,
+            Error(tools.Unavailable("the program's session ended: " <> why)),
+          )
+        False ->
+          routine_ended(
+            next,
+            id,
+            run,
+            project_routines.Lost("the routine's session ended: " <> why),
+          )
+      }
+    }
   }
+}
+
+// --- the router's own programs ------------------------------------------------
+
+/// Takes a program of the router's, or answers at once why it can't run.
+///
+/// The run counts as one that has read somebody else's words from here on, as one
+/// that made a lookup does. What a program reports can be what a stranger wrote,
+/// this time or in a file that an earlier program left.
+fn run_program_now(host: Host, asked: project_program.Asked) -> Host {
+  let program = project_program.program(asked.wanted)
+  let seated = {
+    use Nil <- result.try(routine_fits(host, program))
+    use Nil <- result.try(routine_script.readable(program.source))
+
+    // One at a time, because they share a directory and a session.
+    case project_program.asked(host.program, asked) {
+      project_program.Start -> Ok(start_program(host, asked))
+      project_program.Kept(desk:) -> Ok(Host(..host, program: desk))
+      project_program.Refused(reason:) -> Error(reason)
+    }
+  }
+
+  // A refusal says nothing that the router had not written itself.
+  case seated {
+    Ok(next) -> Host(..next, heard: #(asking.OthersToo, host.ports.now_ms()))
+    Error(reason) -> {
+      process.send(asked.reply, Error(tools.NotPermitted(reason)))
+      host
+    }
+  }
+}
+
+/// Starts a program as a run of a routine that the ledger does not have. The time
+/// is its number, because the runs of one session need numbers that never repeat
+/// and a restart forgets a count.
+///
+/// The session is stopped before it is opened. It is closed already, unless this
+/// actor came back after a crash that the session outlived, and then it would run
+/// the program it was built with.
+fn start_program(host: Host, asked: project_program.Asked) -> Host {
+  let id = project_program.id
+  let now = host.ports.now_ms()
+  let program = project_program.program(asked.wanted)
+  host.ports.remember_routine(id, program)
+  let request =
+    RoutineRun(
+      routine: id,
+      name: program.name,
+      run: now,
+      now_ms: now,
+      last_ms: None,
+      place: routine_place(host),
+    )
+
+  // The task holds the three closures and not the host.
+  let inbox = host.inbox
+  let start = host.ports.run_routine
+  let rest = host.ports.rest_routine
+  aside(routine_launch_ms, fn() {
+    rest(id)
+    process.send(inbox, RoutineLaunched(id, now, start(request)))
+  })
+
+  let stage = project_program.Opening(run: now, asked:, since_ms: now)
+  Host(..host, program: project_program.Busy(stage:, next: None))
+}
+
+/// Answers the router with how its program ended. Only the run that goes counts. A
+/// run with no end of its own has no turn to wait for either, so its session is
+/// stopped here.
+fn program_ended(
+  host: Host,
+  run: Int,
+  end: Result(tools.ProgramEnd, tools.Refusal),
+) -> Host {
+  // An end that nobody waits for is another run's, or a second one.
+  case project_program.ended(host.program, run, host.ports.now_ms()) {
+    Error(Nil) -> host
+    Ok(#(desk, asked)) -> {
+      process.send(asked.reply, end)
+      let told = Host(..host, program: desk)
+
+      // A program that ran has a turn that ends, and its end closes the session.
+      case end {
+        Ok(_) -> told
+        Error(_) -> program_rested(told)
+      }
+    }
+  }
+}
+
+/// Stops the session once its turn is over, unless a program runs in it.
+fn program_rested(host: Host) -> Host {
+  case project_program.rested(host.program, host.ports.now_ms()) {
+    Error(Nil) -> host
+    Ok(desk) -> rest_routine(Host(..host, program: desk), project_program.id)
+  }
+}
+
+/// Starts the program that waited for the session of the one before to close.
+fn program_closed(host: Host) -> Host {
+  let #(desk, next) = project_program.closed(host.program)
+  let freed = Host(..host, program: desk)
+
+  // A turn of the router's may have asked while the session was closing.
+  case next {
+    None -> freed
+    Some(asked) -> start_program(freed, asked)
+  }
+}
+
+/// Gives up a program that is late or that nobody waits for, and stops a session
+/// that did not end by itself.
+fn mind_program(host: Host, now: Int) -> Host {
+  case project_program.due(host.program, now, is_waiting) {
+    project_program.NotYet -> host
+    project_program.GiveUp(run:) ->
+      program_ended(
+        host,
+        run,
+        Ok(tools.Broke("the program gave no result in time")),
+      )
+      |> program_rested
+    project_program.StopSession -> program_rested(host)
+  }
+}
+
+/// Whether the tool call that asked is still there. Stopping the router's turn ends
+/// the process that waits.
+fn is_waiting(asked: project_program.Asked) -> Bool {
+  process.subject_owner(asked.reply)
+  |> result.map(process.is_alive)
+  |> result.unwrap(False)
 }
 
 /// Gives up the runs that never reported. One that began before this life of the
@@ -10563,15 +10803,42 @@ pub fn routines(handle: Handle) -> Result(List(Routine), String) {
 /// ## Examples
 ///
 /// ```gleam
-/// // project_host.routine_finished(handle, "c-9", 3, project_routines.Quiet)
+/// // project_host.routine_finished(handle, "c-9", 3, outcome, shown)
 /// ```
 pub fn routine_finished(
   handle: Handle,
   id: String,
   run: Int,
   outcome: project_routines.Outcome,
+  shown: tools.ProgramEnd,
 ) -> Nil {
-  process.send(handle.commands, RoutineFinished(id, run, outcome))
+  process.send(handle.commands, RoutineFinished(id, run, outcome, shown))
+}
+
+/// Runs a program of the router's and waits for its end. The wait covers the whole
+/// of a run and the close of the one before, so the actor's own deadline comes
+/// first.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // project_host.run_program(handle, tools.ProgramWanted(source, 60_000))
+/// ```
+pub fn run_program(
+  handle: Handle,
+  wanted: tools.ProgramWanted,
+) -> Result(tools.ProgramEnd, tools.Refusal) {
+  let waiting =
+    wanted.within_ms
+    + project_program.opening_ms
+    + 2
+    * project_program.closing_ms
+
+  call.try_call(handle.commands, waiting:, sending: RunProgram(wanted, _))
+  |> result.replace_error(tools.Unavailable(
+    "the project gave no answer about the program",
+  ))
+  |> result.flatten
 }
 
 /// Tells the actor that the turn which ran a routine is over. It is a cast, sent

@@ -145,6 +145,7 @@ fn session(
         link: unreachable_link(),
         fit: Ok(Nil),
         apply: fn(_state) { Error(session_states.Final("not under test")) },
+        renew: fn(_state) { Error(session_states.Final("not under test")) },
         capture: fn(_basis, _content) {
           Error(session_states.Final("not under test"))
         },

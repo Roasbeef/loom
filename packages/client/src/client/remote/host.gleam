@@ -274,7 +274,7 @@ pub type Capturing {
     capture: fn(state_object.Basis, state_object.Content) ->
       Result(Option(state_object.State), String),
     /// Applies a state of the node's store in the workspace.
-    apply: fn(state_object.State) -> Result(String, String),
+    apply: fn(state_object.State, state_object.Ground) -> Result(String, String),
   )
 }
 
@@ -926,8 +926,22 @@ fn handle_peer(
         content,
         reply,
       )
-    protocol.StateApply(session:, incarnation:, token:, state: wanted, reply:) ->
-      apply_state(state, session, Writer(incarnation:, token:), wanted, reply)
+    protocol.StateApply(
+      session:,
+      incarnation:,
+      token:,
+      state: wanted,
+      ground:,
+      reply:,
+    ) ->
+      apply_state(
+        state,
+        session,
+        Writer(incarnation:, token:),
+        wanted,
+        ground,
+        reply,
+      )
 
     // The store is the node's, so these three change no scope and carry no
     // fence. Each runs apart from the host, because the last piece of a state is
@@ -993,6 +1007,7 @@ fn apply_state(
   session: String,
   fence: Fence,
   wanted: state_object.State,
+  ground: state_object.Ground,
   reply: Subject(Result(String, Refusal)),
 ) -> State(census) {
   let ready = {
@@ -1009,7 +1024,14 @@ fn apply_state(
       // again while the first checkout is still going, and a second checkout over
       // a tree the first is rewriting would fail on a lock or a dirty tree that
       // the first made, and be reported as the workspace refusing the state.
-      let key = session <> "\n" <> wanted.hash
+      let key =
+        session
+        <> "\n"
+        <> wanted.hash
+        <> case ground {
+          state_object.CleanGround -> ""
+          state_object.KeptGround -> "\nkept"
+        }
 
       // A run for this state and scope is going, or this request starts it.
       case dict.get(state.applying, key) {
@@ -1020,7 +1042,7 @@ fn apply_state(
           )
         Error(Nil) -> {
           reported(state.inbox, key, fn() {
-            capturing.apply(wanted)
+            capturing.apply(wanted, ground)
             |> result.map_error(protocol.ExecutorFault)
           })
           State(..state, applying: dict.insert(state.applying, key, [reply]))

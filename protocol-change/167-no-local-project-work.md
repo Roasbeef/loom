@@ -47,7 +47,8 @@ owner who refuses local work has no check, and every finished ticket waits for a
   value back is allowed. A value that a ledger already holds is not run.
 - A file that says `refused` and also names a `check` or a `setup` is refused at start, so that
   nobody believes a check runs that does not.
-- No session is built for a routine, or for a worker whose session is on this machine. This is
+- No session is built for a routine or a worker whose session is on this machine
+  ([172](172-routines-on-another-machine.md) gives a routine a place elsewhere). This is
   judged where sessions are built, so a path that forgot to ask is refused there too.
 
 The key is read from the file alone. No command, page or router can change it.

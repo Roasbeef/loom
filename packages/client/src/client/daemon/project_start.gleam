@@ -96,6 +96,7 @@ import core/agency_limits
 import core/ids
 import core/json
 import core/message
+import filepath
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -1990,22 +1991,153 @@ fn run_routine(
   layout: project_repo.Layout,
   request: project_host.RoutineRun,
 ) -> Result(String, String) {
+  case request.place {
+    project_place.Here -> run_routine_here(env, project, layout, request)
+    project_place.OnExecutor(..) | project_place.InPool(..) ->
+      run_routine_elsewhere(env, project, layout, request)
+  }
+}
+
+/// Runs a routine in its directory on this machine.
+fn run_routine_here(
+  env: Env,
+  project: catalogue.Project,
+  layout: project_repo.Layout,
+  request: project_host.RoutineRun,
+) -> Result(String, String) {
   let directory = project_repo.routine_path(layout, request.routine)
   use Nil <- result.try(bootstrap.ensure_private_directory(directory))
   use Nil <- result.try(write_run(directory, project.workspace, request))
+  let key = routine_key(project.id, request.routine)
+  let target = project_place.target(project_place.Here, directory)
+  use session <- result.try(routine_session(
+    env,
+    project,
+    request,
+    key,
+    target,
+    project_place.Here,
+  ))
+  use Nil <- result.try(open_and_wait(env.registry, session))
+  start_run(env, session, request, None)
+}
 
+/// Runs a routine in a tree of its own on another machine, for a daemon that runs
+/// no project work itself (protocol-change/172).
+///
+/// The tree is the routine's directory and the project's folder at once. It stays
+/// from one run to the next, and before each run it is brought to the commit that
+/// the owner's checkout is at. This machine can't write there, so the run's facts
+/// travel in its message (`routine_script.opening`).
+fn run_routine_elsewhere(
+  env: Env,
+  project: catalogue.Project,
+  layout: project_repo.Layout,
+  request: project_host.RoutineRun,
+) -> Result(String, String) {
+  let key = routine_key(project.id, request.routine) <> elsewhere_suffix
+  let held =
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, key) })
+
+  // What the routine saved is where it first ran, so a later change of
+  // `workers_on` does not move it.
+  use place <- result.try(case held {
+    Ok(registration) -> Ok(place_in(registration))
+    Error(catalogue.Missing) -> Ok(request.place)
+    Error(error) -> Error(catalogue_text(error))
+  })
+
+  let target = project_place.target(place, "")
+  use session <- result.try(routine_session(
+    env,
+    project,
+    request,
+    key,
+    target,
+    place,
+  ))
+
+  // A tree that could not be brought up to date runs nothing, and its session is
+  // stopped, which gives the executor its slot back.
+  let outcome = {
+    use Nil <- result.try(open_within(
+      env.registry,
+      session,
+      elsewhere_open_wait_ms,
+    ))
+    use states <- result.try(states_of(env.registry, session))
+    use Nil <- result.try(renewed(env, project, layout, request, states))
+    start_run(env, session, request, Some(run_facts(".", request)))
+  }
+
+  // Only a run that began keeps its session open.
+  case outcome {
+    Ok(started) -> Ok(started)
+    Error(reason) -> {
+      let _stopped = manager.stop_session(env.registry, session)
+      Error(reason)
+    }
+  }
+}
+
+/// Brings a routine's tree to the project's commit, and remembers which that was.
+/// The note lies beside the directory a routine here would have, where no program
+/// writes. Losing it costs one more crossing of the whole history.
+fn renewed(
+  env: Env,
+  project: catalogue.Project,
+  layout: project_repo.Layout,
+  request: project_host.RoutineRun,
+  states: SessionStates,
+) -> Result(Nil, String) {
+  let directory = project_repo.routine_path(layout, request.routine)
+  let note = directory <> ".sent"
+  use Nil <- result.try(
+    bootstrap.ensure_private_directory(filepath.directory_name(directory)),
+  )
+
+  // Only something that reads as a commit reaches a Git command line.
+  let sent =
+    simplifile.read(note)
+    |> result.replace_error(Nil)
+    |> result.try(fn(commit) {
+      project_repo.commit_name(commit)
+      |> result.replace(commit)
+      |> result.replace_error(Nil)
+    })
+    |> option.from_result
+  use tip <- result.map(project_remote.renew(
+    env.states,
+    project.workspace,
+    sent,
+    states,
+  ))
+  let _written = simplifile.write(to: note, contents: tip)
+  Nil
+}
+
+/// Makes a routine's session, or finds the one an earlier run made, and answers
+/// its id. The open has only begun by then.
+fn routine_session(
+  env: Env,
+  project: catalogue.Project,
+  request: project_host.RoutineRun,
+  key: String,
+  target: project_place.Target,
+  place: Place,
+) -> Result(String, String) {
   // The reservation and the creation carry the same request, so the second
   // finds what the first made.
   let creation =
     manager.Creation(
-      request_key: routine_key(project.id, request.routine),
-      workspace: directory,
+      request_key: key,
+      workspace: target.workspace,
       name: request.name,
       configuration: "",
       profile: None,
       model: None,
-      executor: "",
-      pool: "",
+      executor: target.executor,
+      pool: target.pool,
       agency: agency_limits.empty,
       worktree: None,
     )
@@ -2015,43 +2147,48 @@ fn run_routine(
       creation,
       directory: env.sessions,
       generator: env.generator(),
-      scope: domain.WorkspacePrivate,
+      scope: domain_scope(place),
       configuration: env.domain_configuration,
     )
     |> result.map_error(fn(error) { string.inspect(error) }),
   )
+
+  // A routine has at most two sessions, one here and one elsewhere, and the
+  // catalogue wants a number of its own for each.
   use Nil <- result.try(bind(
     env,
     catalogue.ProjectWorker(
       session_id: registration.id,
       project: project.id,
       ticket: project_standing.routine_binding(request.routine),
-      seq: 0,
+      seq: case place {
+        project_place.Here -> 0
+        project_place.OnExecutor(..) | project_place.InPool(..) -> 1
+      },
     ),
   ))
 
-  // The creation only starts the open, and the run's message needs it done.
-  use _opened <- result.try(
-    manager.create_scoped(
-      env.registry,
-      creation,
-      directory: env.sessions,
-      generator: env.generator(),
-      scope: domain.WorkspacePrivate,
-      configuration: env.domain_configuration,
-    )
-    |> result.map_error(fn(error) { string.inspect(error) }),
+  // The creation only starts the open. Whoever sends the run's message waits for
+  // it to be done.
+  manager.create_scoped(
+    env.registry,
+    creation,
+    directory: env.sessions,
+    generator: env.generator(),
+    scope: domain_scope(place),
+    configuration: env.domain_configuration,
   )
-  use Nil <- result.try(open_and_wait(env.registry, registration.id))
-  start_run(env, registration.id, request)
+  |> result.map_error(fn(error) { string.inspect(error) })
+  |> result.replace(registration.id)
 }
 
-/// Sends the message that starts a run. Its trigger names the run, and the text is
-/// only for whoever reads the transcript.
+/// Sends the message that starts a run. Its trigger names the run, and its text
+/// carries the facts that a session elsewhere saves for itself.
 fn start_run(
   env: Env,
   session: String,
   request: project_host.RoutineRun,
+  facts: Option(String),
 ) -> Result(String, String) {
   use resident <- result.try(
     manager.resolve(env.registry, session)
@@ -2068,7 +2205,7 @@ fn start_run(
     ),
     target: "main",
     message_id: trigger,
-    text: "Run " <> int.to_string(request.run) <> " of this routine.",
+    text: routine_script.opening(request.run, facts),
     wake: peer_mail.MayWake,
   ))
   |> result.replace(session)
@@ -2088,18 +2225,7 @@ fn write_run(
   request: project_host.RoutineRun,
 ) -> Result(Nil, String) {
   let staged = directory <> ".run"
-  let text =
-    json.to_string(
-      json.Object([
-        #("project", json.String(project)),
-        #("run", json.Int(request.run)),
-        #("now_ms", json.Int(request.now_ms)),
-        #(
-          "last_ms",
-          option.map(request.last_ms, json.Int) |> option.unwrap(json.Null),
-        ),
-      ]),
-    )
+  let text = run_facts(project, request)
   {
     use Nil <- result.try(simplifile.write(to: staged, contents: text))
     simplifile.rename(at: staged, to: directory <> "/run.json")
@@ -2110,13 +2236,30 @@ fn write_run(
   })
 }
 
-/// Stops a routine's session if it has one. It is found by its request key,
-/// because after a restart nobody has told the project's actor its id.
+/// The text of a run's `run.json`. `project` is the project's folder as the program
+/// reaches it.
+fn run_facts(project: String, request: project_host.RoutineRun) -> String {
+  json.to_string(
+    json.Object([
+      #("project", json.String(project)),
+      #("run", json.Int(request.run)),
+      #("now_ms", json.Int(request.now_ms)),
+      #(
+        "last_ms",
+        option.map(request.last_ms, json.Int) |> option.unwrap(json.Null),
+      ),
+    ]),
+  )
+}
+
+/// Stops the sessions of a routine, which are one here, one elsewhere, or both if
+/// the owner's file changed in between. They are found by their request keys,
+/// because after a restart nobody has told the project's actor their ids.
 fn rest_routine(env: Env, project: String, routine: String) -> Nil {
+  let key = routine_key(project, routine)
+  use key <- list.each([key, key <> elsewhere_suffix])
   let held =
-    in_catalogue(env, fn(store) {
-      catalogue.by_request_key(store, routine_key(project, routine))
-    })
+    in_catalogue(env, fn(store) { catalogue.by_request_key(store, key) })
 
   // A routine that never ran has none, and one at rest already is left alone.
   case held {
@@ -2132,6 +2275,9 @@ fn rest_routine(env: Env, project: String, routine: String) -> Nil {
 fn routine_key(project: String, routine: String) -> String {
   "project-routine:" <> project <> ":" <> routine
 }
+
+/// What the key of a routine's session on another machine ends with.
+const elsewhere_suffix = ":elsewhere"
 
 /// Binding is refused as a conflict when the session already has a standing, so
 /// a repeat after a restart reads the standing and accepts it when it is this
@@ -2686,11 +2832,17 @@ fn script_of(
             routine:,
             program:,
             now_ms: ffi_os.system_time_ms,
-            finished: fn(run, outcome) {
+            finished: fn(run, outcome, shown) {
               // A project that has stopped reads the run as lost when it is back.
               case find() {
                 Ok(handle) ->
-                  project_host.routine_finished(handle, routine, run, outcome)
+                  project_host.routine_finished(
+                    handle,
+                    routine,
+                    run,
+                    outcome,
+                    shown,
+                  )
                 Error(Nil) -> Nil
               }
             },
@@ -2742,12 +2894,19 @@ fn sound_workspace(
       }
     }
     project_standing.Routine(..) -> {
-      use Nil <- result.try(works_here(local_work))
       use view <- result.try(
         manager.get(registry, session)
         |> result.map_error(fn(error) { string.inspect(error) }),
       )
-      project_repo.sound_routine(view.registration.workspace)
+
+      // One elsewhere writes to no directory of this machine, as for a worker.
+      case place_in(view.registration) {
+        project_place.Here -> {
+          use Nil <- result.try(works_here(local_work))
+          project_repo.sound_routine(view.registration.workspace)
+        }
+        project_place.OnExecutor(..) | project_place.InPool(..) -> Ok(Nil)
+      }
     }
     project_standing.Router(..)
     | project_standing.Ordinary
