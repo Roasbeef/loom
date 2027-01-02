@@ -7,6 +7,7 @@ import core/json
 import core/message.{type AgentMessage}
 import gleam/option.{type Option, None, Some}
 import gleam/string
+import tools/project as tools
 
 fn from(origin: Option(message.Origin), text: String) -> AgentMessage {
   message.UserMessage(
@@ -182,4 +183,18 @@ pub fn a_program_that_cannot_run_is_refused_when_it_is_asked_for_test() {
       "@external(erlang, \"os\", \"cmd\")\nfn cmd(a: String) -> String\npub fn main() { cmd(\"id\") }",
     )
   assert string.contains(why, "can't be run")
+}
+
+// A project's router reads the whole of what its program showed, and has to know a
+// value from a failure.
+pub fn a_program_end_is_what_its_call_showed_test() {
+  assert routine_script.end_of(1, result("1", "completed", json.Int(42)))
+    == Ok(tools.Reported("shown"))
+  assert routine_script.end_of(1, result("1", "program_failed", json.Null))
+    == Ok(tools.Broke("shown"))
+
+  // Another run's result, and a message, say nothing of this one.
+  assert routine_script.end_of(2, result("1", "completed", json.Null))
+    == Error(Nil)
+  assert routine_script.end_of(1, told("c-7", 1)) == Error(Nil)
 }

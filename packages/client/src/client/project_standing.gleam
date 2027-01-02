@@ -270,7 +270,8 @@ pub fn withheld_from_helpers() -> List(String) {
 /// and its own past with, and `request_machine`, which is registered only on a
 /// daemon with a second machine to give. It has no `bash`, no tool that writes and no `code_mode`,
 /// because `codemode/tool_gate` lets a capability with no matching tool
-/// proceed, so a router that could start a program could reach anything.
+/// proceed, so a router that could start a program here could reach anything. Its
+/// `run_program` has another session do it (protocol-change/173).
 ///
 /// ## Examples
 ///
@@ -278,8 +279,8 @@ pub fn withheld_from_helpers() -> List(String) {
 /// assert project_standing.tool_ceiling(project_standing.Router("p"))
 ///   == Ok([
 ///     "route", "project_read", "reply", "ticket", "say", "note",
-///     "propose_setting", "remind", "routine", "start", "react", "project_files",
-///     "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
+///     "propose_setting", "remind", "routine", "start", "react", "run_program",
+///     "project_files", "project_file_read", "fs_read", "grep", "agent_spawn", "agent_wait",
 ///     "history_search", "request_machine",
 ///   ])
 /// ```

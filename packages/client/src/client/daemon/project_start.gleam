@@ -2832,11 +2832,17 @@ fn script_of(
             routine:,
             program:,
             now_ms: ffi_os.system_time_ms,
-            finished: fn(run, outcome) {
+            finished: fn(run, outcome, shown) {
               // A project that has stopped reads the run as lost when it is back.
               case find() {
                 Ok(handle) ->
-                  project_host.routine_finished(handle, routine, run, outcome)
+                  project_host.routine_finished(
+                    handle,
+                    routine,
+                    run,
+                    outcome,
+                    shown,
+                  )
                 Error(Nil) -> Nil
               }
             },

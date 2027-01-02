@@ -11973,7 +11973,7 @@ ordinary top-level worker session per ticket assignment
   and `SessionOnly`, and the id derives from the canonical workspace path.
 - `client/projectseam` fills `tools/project`'s closures over the actor. `serve.Settings`
   gains `project`; a router's registry is `route`, `project_read`, `reply`, `ticket`, `say`,
-  `note`, `propose_setting`, `remind` and `routine` with the
+  `note`, `propose_setting`, `remind`, `routine` and `run_program` with the
   built-in `fs_read`, `grep`, `agent_spawn`, `agent_wait` and `history_search`
   (`project_standing.router_builtins`, protocol-change/142) and nothing else (no `bash`,
   no `code_mode`, no extension), a worker's loses the peer and
@@ -12067,7 +12067,13 @@ ordinary top-level worker session per ticket assignment
   the routine's life (request key suffix `:elsewhere`, binding `seq` 1),
   `project_remote.renew` brings the tree to the project's commit on `KeptGround`, and
   `routine_script.Write` saves `run.json` before `Call`, from the run's message. The commit
-  last sent is noted in `<routine>.sent`; `serve.confinement_of` gives it no network. Tests:
+  last sent is noted in `<routine>.sent`; `serve.confinement_of` gives it no network. The
+  router's `run_program` uses the same session kind under the routine id `project_program.id`
+  (protocol-change/173). `project_program.Desk` is the one seat, held by the actor in memory:
+  the next program starts only once the session of the one before has stopped, because a
+  session runs the program it was **built** with. **Never give a router a tool named
+  `code_mode`**: `tool_placement` sends that name to the session's own workspace, whatever is
+  registered under it. Tests: `project_program_test`,
   `project_remote_test`, `project_routines_test`,
   `routine_script_test`, `project_routine_host_test`, `project_jail_test` and
   `project_daemon_test`.

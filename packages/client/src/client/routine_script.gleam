@@ -56,6 +56,7 @@ import machine/strand.{ModelIdentity}
 import provider/stream
 import runtime/effects
 import tools/codemode as codemode_tool
+import tools/project.{type ProgramEnd} as tools
 
 /// The name of the source a run's message and what it says arrive under.
 pub const source = "routine"
@@ -70,8 +71,9 @@ pub type Script {
     routine: String,
     /// The program the owner approved.
     program: Program,
-    /// Tells the project how a run went. It must not wait.
-    finished: fn(Int, Outcome) -> Nil,
+    /// Tells the project how a run went, and what its call showed. It must not
+    /// wait.
+    finished: fn(Int, Outcome, ProgramEnd) -> Nil,
     /// The clock the answers are stamped with, in Unix milliseconds.
     now_ms: fn() -> Int,
   )
@@ -236,7 +238,7 @@ fn answer(script: Script, spec: effects.RequestSpec) -> stream.StreamHandle {
     Write(run:, facts:) -> saving(script, run, facts)
     Call(run:) -> calling(script, run)
     Close(run:, outcome:) -> {
-      script.finished(run, outcome)
+      script.finished(run, outcome, shown(run, spec))
       ending(script, closing_line(run, outcome))
     }
     Decline ->
@@ -386,6 +388,70 @@ fn result_of(run: Int, each: AgentMessage) -> Result(Outcome, Nil) {
         False -> Error(Nil)
       }
     _ -> Error(Nil)
+  }
+}
+
+/// What a run's `code_mode` call showed, whole up to `max_shown_chars`. A routine is
+/// judged by its `Outcome`. Somebody who waits for the program itself, which a
+/// project's router does, needs the compiler's words and any kind of value.
+fn shown(run: Int, spec: effects.RequestSpec) -> ProgramEnd {
+  // Only a generation carries the conversation.
+  let context = case spec {
+    effects.GenerationRequest(context:, ..) -> context
+    effects.PollRequest(..) | effects.SummaryRequest(..) -> []
+  }
+
+  list.find_map(list.reverse(context), end_of(run, _))
+  |> result.unwrap(tools.Broke("the program did not start"))
+}
+
+/// How a run ended, if this message is the result of its call or of saving its
+/// facts.
+///
+/// ## Examples
+///
+/// ```gleam
+/// // routine_script.end_of(1, result) == Ok(tools.Reported("42"))
+/// ```
+@internal
+pub fn end_of(run: Int, each: AgentMessage) -> Result(ProgramEnd, Nil) {
+  // Only the two calls of this run say how it ended.
+  case each {
+    message.ToolResultMessage(tool_call_id:, content:, details:, ..) -> {
+      let text = cut(text_of(content))
+
+      // Only a program that completed has reported anything. A call that saved the
+      // facts is never the newest result of a run whose program was called.
+      case tool_call_id == call_id(run), completed(details) {
+        True, True -> Ok(tools.Reported(text))
+        True, False -> Ok(tools.Broke(text))
+        False, _ ->
+          case tool_call_id == facts_id(run) {
+            True -> Ok(tools.Broke(text))
+            False -> Error(Nil)
+          }
+      }
+    }
+    _ -> Error(Nil)
+  }
+}
+
+/// Whether a `code_mode` result says that its program came to its own end.
+fn completed(details: Option(JsonValue)) -> Bool {
+  case details {
+    Some(json.Object(fields)) ->
+      list.key_find(fields, "status") == Ok(json.String("completed"))
+    Some(_) | None -> False
+  }
+}
+
+/// The most characters of a program's result that its caller is given.
+const max_shown_chars = 16_000
+
+fn cut(text: String) -> String {
+  case string.drop_start(text, max_shown_chars) {
+    "" -> text
+    _ -> string.slice(text, 0, max_shown_chars) <> "\n[cut here]"
   }
 }
 

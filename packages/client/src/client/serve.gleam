@@ -157,6 +157,7 @@ import client/project_jail
 import client/project_lookup
 import client/project_lookup_tools
 import client/project_packs
+import client/project_program
 import client/project_routines
 import client/project_scan
 import client/project_standing
@@ -7594,7 +7595,8 @@ fn project_history(
 /// `project_standing.router_builtins` and gains its project
 /// tools. Everything else goes, which removes `bash`, `code_mode` and every
 /// extension at the source: a tool that was never registered cannot be
-/// activated, called, or reached by a capability. A worker keeps the rest and loses the peer tools and the
+/// activated, called, or reached by a capability. Its `run_program` runs in
+/// another session (`client/project_program`). A worker keeps the rest and loses the peer tools and the
 /// `agent_*` tools, because it talks to the project through its report and to
 /// nothing else, and gains its two project tools. A routine keeps the built-ins
 /// that its approval names and gains nothing.
@@ -7611,7 +7613,13 @@ fn project_shaped(
         project_standing.Router(..) -> [
           contributions.Contribution(
             contributions.BuiltIn,
-            project_tools.router_tools(seam),
+            list.append(project_tools.router_tools(seam), [
+              project_tools.program_tool(
+                project_program.seams(),
+                project_program.bounds(),
+                seam.program,
+              ),
+            ]),
           ),
           contributions.Contribution(
             contributions.BuiltIn,
