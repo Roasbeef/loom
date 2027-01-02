@@ -223,3 +223,34 @@ pub fn reminders_have_a_limit_test() {
     == Error("the project holds at most 3 reminders; drop one first")
   assert result.is_ok(add(4))
 }
+
+// What others said has a bound of its own. A new one takes the oldest one's
+// place, never an owner's, and a compaction writes both back as they were.
+pub fn what_others_said_never_pushes_out_the_owners_notes_test() {
+  let heard = fn(number) {
+    let id = "h-" <> int.to_string(number)
+    project_records.NoteHeard(id, "t", "r-1", "ada", "what they said", number)
+  }
+  let records = [
+    note(1),
+    ..list.map(
+      list.repeat(Nil, project_notebook.max_heard + 2)
+        |> list.index_map(fn(_, index) { index + 1 }),
+      heard,
+    )
+  ]
+  let book = list.fold(records, project_notebook.empty, project_notebook.with)
+  let ids = list.map(book.notes, fn(note) { note.id })
+
+  assert list.length(ids) == project_notebook.max_heard + 1
+  assert list.contains(ids, "m-1")
+  assert !list.contains(ids, "h-1")
+  assert !list.contains(ids, "h-2")
+  assert list.contains(ids, "h-3")
+  assert list.fold(
+      project_notebook.records(book),
+      project_notebook.empty,
+      project_notebook.with,
+    )
+    == book
+}

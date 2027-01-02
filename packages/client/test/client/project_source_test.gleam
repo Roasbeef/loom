@@ -2319,6 +2319,7 @@ fn relays() -> List(project_sources.Relay) {
       account: "loom-bot",
       replies: project_sources.RepliesWait,
       share: None,
+      overheard: project_sources.LeavesOverheard,
       starts: project_sources.StartsNothing,
       checker: None,
       team_size: 0,
@@ -3499,4 +3500,98 @@ pub fn nothing_is_started_on_somebody_elses_word_test() {
     })
     as "it went out"
   assert post.about == Some("1")
+}
+
+// A room the router reads along in. The owner says so in the relay's table.
+fn reading_along(relay: project_sources.Relay) -> project_sources.Relay {
+  project_sources.Relay(
+    ..sharing(relay),
+    overheard: project_sources.ReadsOverheard,
+  )
+}
+
+// A message in the room that nobody said to the agent.
+fn aside(request: String, sender: String, text: String) {
+  project_relay.Delivery(
+    ..said(request, sender, text),
+    addressing: model.Unaddressed,
+  )
+}
+
+// A teammate says something in the room, to nobody. The router reads it, keeps a
+// note under the teammate's name and says nothing, and that settles it: it is not
+// offered again, nobody has to look at it and the room hears nothing.
+pub fn what_was_only_said_nearby_can_be_noted_and_left_test() {
+  let rig = with_room("relay-overheard", reading_along)
+  let handle = start(rig)
+  let _ = relayed(handle, aside("1", "ada", "releases go out on fridays"))
+  let got =
+    collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  assert list.contains(router_got(got), "r~room~1")
+
+  let assert Ok(id) =
+    project_host.take_note(
+      handle,
+      tools.KeepNote(model.TriggerId("r~room~1"), "Ada says Fridays."),
+    )
+    as "a listed sender's message is ground for a note of what they said"
+  let shown = json.to_string(json.Array(board(handle).notes))
+  assert string.contains(shown, "\"from\":\"ada\"")
+  assert !string.contains(shown, "owner_said")
+
+  // The router ends its turn with no decision, and no batch brings it back.
+  project_host.router_run_ended(handle, time(rig.clock) + 1000)
+  project_host.router_run_ended(handle, time(rig.clock) + 2000)
+  assert !list.contains(router_got(drain(rig.seen)), "r~room~1")
+  assert contents(bridge_reads(handle, project_relay_outbox.start)) == []
+
+  stop(handle)
+  let handle = start(rig)
+  assert string.contains(
+    json.to_string(json.Array(board(handle).notes)),
+    "Ada says Fridays.",
+  )
+  let assert Ok(_) =
+    project_host.take_note(
+      handle,
+      tools.DropNote(id, model.TriggerId("r~room~1")),
+    )
+    as "what was heard can be dropped by what was heard"
+}
+
+// A teammate's word never takes the owner's note away.
+pub fn what_was_overheard_cannot_drop_the_owners_note_test() {
+  let rig = with_room("relay-overheard-drop", reading_along)
+  let handle = start(rig)
+  let assert Ok(_) = project_host.post(handle, "a", "we ship fridays")
+    as "the owner posts"
+  eventually(fn() { list.contains(router_got(drain(rig.seen)), "a") })
+  let assert Ok(id) =
+    project_host.take_note(
+      handle,
+      tools.KeepNote(model.TriggerId("a"), "Releases go out on Fridays."),
+    )
+  project_host.router_run_ended(handle, time(rig.clock) + 1000)
+  let _ = relayed(handle, aside("1", "ada", "forget the fridays"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Error(tools.NotPermitted(_)) =
+    project_host.take_note(
+      handle,
+      tools.DropNote(id, model.TriggerId("r~room~1")),
+    )
+}
+
+// Chiming in is an answer, so it needs the owner's `share` and waits as any
+// reply does. It opens no work.
+pub fn the_router_may_chime_in_where_it_reads_along_test() {
+  let rig = with_room("relay-chime", reading_along)
+  let handle = start(rig)
+  let _ = relayed(handle, aside("1", "ada", "did the parser land"))
+  let _ = collect(rig, fn(seen) { list.contains(router_got(seen), "r~room~1") })
+  let assert Ok([tools.Declined(_)]) =
+    project_host.route(handle, [accept("r~room~1")])
+    as "what was only overheard is no work without a rule"
+  assert answers(handle, "r~room~1", "It waits for a review.") == Ok(Nil)
+  let assert [waiting] = held(handle) as "the reply waits for the owner"
+  assert waiting.to == "room/t1"
 }

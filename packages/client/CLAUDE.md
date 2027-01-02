@@ -12026,11 +12026,13 @@ ordinary top-level worker session per ticket assignment
   by `needing_now`. A test that offers the router something after a ticket came to rest
   must end the wake's turn first (`router_run_ended`). Tests: `project_news_host_test`.
 - The router's notes and proposed settings are `project_notebook.Notebook`, folded from the
-  records `note`, `note_dropped`, `proposed` and `proposal_settled` (protocol-change/147).
-  **A note needs a post of the owner's, to keep and to drop** (`direct.cited`), and **a
-  proposal changes nothing until `settle_proposal`**, which takes the path of the owner's own
+  records `note`, `note_heard`, `note_dropped`, `proposed` and `proposal_settled`
+  (protocol-change/147, 174). **An owner's note needs a post of the owner's, to keep and to
+  drop** (`direct.cited`). A note of what a listed sender said through a relay
+  (`asking.heard_from`) is stored apart as `FromOther`, bounded by `max_heard`, and never
+  drops an owner's. **A proposal changes nothing until `settle_proposal`**, which takes the path of the owner's own
   change. `proposable_keys` holds the three settings that may be proposed. `compacted` drops
-  the four records from the lines it keeps and writes `project_notebook.records` instead. A
+  the five records from the lines it keeps and writes `project_notebook.records` instead. A
   router's `history_search` is narrowed to its own session by `serve.project_history`. Tests:
   `project_notebook_test`, `project_news_host_test`.
 - A reminder (protocol-change/154) lives in the notebook beside the notes.

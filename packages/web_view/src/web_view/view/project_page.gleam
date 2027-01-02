@@ -1056,13 +1056,19 @@ fn remembered(offer: Offer(message)) -> List(Element(message)) {
         parts.band(
           "WHAT THE ROUTER REMEMBERS",
           Some(list.length(notes)),
-          "It keeps only what you told it, and reads these before it decides.",
+          "It reads these before it decides. One that names somebody else is only what they said.",
           parts.Plain,
         ),
         list.map(notes, fn(note) {
           html.div([attribute.class("project-block")], [
             html.p([attribute.class("project-line")], [html.text(note.text)]),
-            quoted("You wrote", note.said),
+            quoted(
+              case note.from {
+                None -> "You wrote"
+                Some(sender) -> sender <> " wrote"
+              },
+              note.said,
+            ),
             html.div([attribute.class("inbox-acts")], [
               governing_button(offer, projects.DropNote(note.id), "Forget"),
             ]),

@@ -38,6 +38,7 @@ fn room(starts: project_sources.RelayStarts) -> project_sources.Relay {
     replies: project_sources.RepliesWait,
     share: Some("The state of open work."),
     starts:,
+    overheard: project_sources.LeavesOverheard,
     checker: None,
     team_size: 0,
   )
