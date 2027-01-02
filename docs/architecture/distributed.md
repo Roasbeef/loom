@@ -897,11 +897,15 @@ start a second run; admission treats it idempotently by key.
 
 ### Which `DOWN` cancels
 
+A detached session is the other exception (protocol-change/174): its
+orchestrator is restarting, and no waiter's death cancels anything until it
+attaches again.
+
 There is no cancel message. The runtime aborts a call by killing its effect
 process, and the host monitors the process that owns each `Run`'s reply subject.
 A `DOWN` with any reason except `noconnection` means someone asked to stop, and
 when the run's last waiter is gone the host cancels it
-(`cancels_run`, `remote/host.gleam:599`). A `noconnection` `DOWN` means only
+(`cancels_run`, `remote/host.gleam:609`). A `noconnection` `DOWN` means only
 that the orchestrator is unreachable. The run continues to completion or to its
 own deadline, which is built on the executor's clock, and its outcome waits in
 the ledger. An abort issued during a partition arrives only as `noconnection`,
@@ -2305,6 +2309,7 @@ the model sees. "Unknown" below always means the model reads
 
 | Failure | What the system does | What is seen |
 |---|---|---|
+| Orchestrator daemon is stopped or upgraded during a call | Before its teardown it sends `Detach`. The host keeps the session's running calls, ignores their waiters' deaths and refuses the teardown's `Close`. The next open rebinds the scope and recovers each call ([protocol-change/174](../../protocol-change/174-a-restart-keeps-running-work.md)). | The operation resumes, and the model gets the stored outcome. The tool ran once. |
 | Orchestrator VM crashes during a call | The host receives a `noconnection` `DOWN`, so the run continues and its outcome waits in the ledger. On reopen the orchestrator attaches at the same incarnation, which rebinds the scope with a new token, and recovery reads each orphaned call's row. | After the dead daemon's writer lease lapses (up to 60 s), the model gets the stored outcome. The tool ran once. |
 | Strand driver or runtime restarts inside one open | Effect processes die with a reason other than `noconnection`, so their runs are cancelled once no waiter is left and the rows become `unknown`. Recovery fences `ReplayNever` keys; the token stays the same. | Cancelled calls stage as unknown. A finished call stages its outcome. |
 | Executor VM restarts, or the host dies | The daemon halts on the host's death. On boot every `admitted` row becomes `unknown`. Re-sent `Run`s for known keys are answered from the ledger. A `Run` for a key with no row is refused `NoPlane`, and the surface attaches again under its own token and sends it once more. | In-flight calls stage as unknown. The next new call of an open session runs. If the executor cannot build the plane, calls fail with the builder's reason. A session closed before its next call records unknown cleanup, and its reopen needs `loomd executor release` (refusal: `could not prove 0 children of the closed scope are gone`). |
