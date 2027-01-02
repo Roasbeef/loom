@@ -662,7 +662,7 @@ fn register_checks(backend: Backend(handle)) -> Nil {
   // list_registers: key-ascending, prefix-filtered, namespace-scoped —
   // including keys containing LIKE metacharacters.
 
-  let #(_, _) =
+  let #(model, _) =
     commit_ok(
       store,
       model,
@@ -705,8 +705,56 @@ fn register_checks(backend: Backend(handle)) -> Nil {
     storage.list_registers(store, register.OpToolArgs, Some("op3"))
     as "conformance storage check"
   assert none == []
+
+  register_prefix_checks(store, model)
   let assert Ok(Nil) = storage.close(store) as "conformance storage check"
   Nil
+}
+
+// Proves a key prefix is compared exactly: by byte, with no case folding, no
+// pattern characters and no early stop at a NUL. Callers delete what a prefix
+// lists, so a neighbour that merely resembles the prefix must stay out of it.
+/// Verifies prefix listings against keys that nearly match.
+fn register_prefix_checks(store: Storage(handle), model: SessionStats) -> Nil {
+  let combining = "\u{0301}"
+  let keys = [
+    "mark/Poll/1",
+    "mark/poll",
+    "mark/poll/1",
+    "mark/poll/2",
+    "mark/poll0",
+    "nul\u{0000}a",
+    "nul\u{0000}b",
+    "pct%" <> combining <> "/1",
+    "pctx" <> combining <> "/1",
+    "top\u{10ffff}/1",
+    "tor",
+  ]
+  let writes =
+    list.map(keys, fn(key) {
+      SetRegister(register.FactCustom, key, json_value(1))
+    })
+  let #(_, _) = commit_ok(store, model, Tx(writes:, expected: []))
+  let listed = fn(prefix) {
+    let assert Ok(cells) =
+      storage.list_registers(store, register.FactCustom, Some(prefix))
+      as "conformance storage check"
+    list.map(cells, fn(pair) { pair.0 })
+  }
+
+  // A key that differs only in case, or that continues past the separator, is
+  // a different key.
+  assert listed("mark/poll/") == ["mark/poll/1", "mark/poll/2"]
+  assert listed("mark/Poll/") == ["mark/Poll/1"]
+  assert listed("MARK/") == []
+
+  // The whole prefix counts, whatever characters it holds.
+  assert listed("nul\u{0000}a") == ["nul\u{0000}a"]
+  assert listed("pct%" <> combining) == ["pct%" <> combining <> "/1"]
+  assert listed("top\u{10ffff}") == ["top\u{10ffff}/1"]
+
+  // The empty prefix selects the namespace.
+  assert listed("") == keys
 }
 
 // Proves the CAS expectation matrix: expect-absent passes on an absent
