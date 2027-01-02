@@ -8,6 +8,7 @@
 
 import client/daemon/project_host
 import client/internal/ffi_os
+import client/project_handover
 import client/project_place
 import client/project_settings
 import core/json
@@ -51,6 +52,7 @@ fn config(
       project_host.Ports(..project_ports.inert(), place_of: fn(_) { place }),
     )
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",

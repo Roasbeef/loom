@@ -79,6 +79,10 @@ pub type Verified {
     entry: String,
   )
 
+  /// No check ran and no person published: the project's settings hand such a
+  /// commit over by themselves.
+  Unchecked
+
   /// A person published the commit past the check.
   Overridden(
     /// The principal who did.
@@ -235,6 +239,8 @@ pub fn body(facts: Facts) -> String {
       <> "`, recorded as ledger entry `"
       <> entry
       <> "`."
+    Unchecked ->
+      "- Check: none ran, and no person has read the change. The project's settings publish it."
     Overridden(by:) ->
       "- Check: none passed. The commit was published past the check by "
       <> by

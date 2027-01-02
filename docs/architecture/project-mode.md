@@ -283,6 +283,7 @@ stateDiagram-v2
     AwaitingReview --> Published: PersonPublished(by, commit)
     Ready --> Ready: PersonPublished at the proof's commit
     Ready --> Published: PersonPublished at another commit
+    InProgress --> Published: PublishedUnchecked, no check and a handover that publishes
     AwaitingReview --> InProgress: new_commit
     Ready --> InProgress: new_commit
     Published --> InProgress: new_commit

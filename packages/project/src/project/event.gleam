@@ -370,6 +370,16 @@ pub type Event {
     commit: CommitId,
   )
 
+  /// The host published an idle worker's head in a project that has no check
+  /// and whose settings publish such work without a person
+  /// (protocol-change/174). No check ran and nobody read the commit.
+  PublishedUnchecked(
+    /// The ticket.
+    ticket: TicketId,
+    /// The commit that was published.
+    commit: CommitId,
+  )
+
   /// A person stopped a ticket. The ticket never resumes.
   PersonStopped(
     /// The ticket.
