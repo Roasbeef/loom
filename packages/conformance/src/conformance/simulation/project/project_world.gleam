@@ -16,6 +16,7 @@ import client/daemon/project_host
 import client/goalstate
 import client/jev as transport
 import client/peer_mail
+import client/project_handover
 import client/project_place
 import client/project_settings.{type Agent, Agent, JevRouter}
 import client/project_sources
@@ -271,6 +272,7 @@ pub fn config(
   life: Int,
 ) -> project_host.Config {
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project:,
     workspace:,
     router_session:,

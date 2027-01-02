@@ -9,6 +9,7 @@
 import client/daemon/project_host
 import client/daemon/ui_projects
 import client/internal/ffi_os
+import client/project_handover
 import client/project_settings
 import core/json
 import gleam/dict.{type Dict}
@@ -82,6 +83,7 @@ fn config(
       },
     )
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",

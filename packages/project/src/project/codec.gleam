@@ -250,6 +250,11 @@ fn to_json(incoming: Event) -> Json {
         ticket_field(ticket),
         #("check", check_json(finished)),
       ])
+    event.PublishedUnchecked(ticket, commit) ->
+      tagged("published_unchecked", [
+        ticket_field(ticket),
+        #("commit", json.string(commit.value)),
+      ])
     event.PersonPublished(ticket, by, commit) ->
       tagged("person_published", [
         ticket_field(ticket),
@@ -530,6 +535,11 @@ fn person_decoder(tag: String) -> Decoder(Event) {
       use ticket <- decode.field("ticket", ticket_id())
       use finished <- decode.field("check", check_decoder())
       decode.success(event.CheckFinished(ticket, finished))
+    }
+    "published_unchecked" -> {
+      use ticket <- decode.field("ticket", ticket_id())
+      use commit <- decode.field("commit", commit_id())
+      decode.success(event.PublishedUnchecked(ticket, commit))
     }
     "person_published" -> {
       use ticket <- decode.field("ticket", ticket_id())

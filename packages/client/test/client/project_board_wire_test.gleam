@@ -18,6 +18,7 @@ import client/daemon/project_verdict
 import client/daemon/protocol
 import client/daemon/ui_projects
 import client/internal/ffi_os
+import client/project_handover
 import client/project_overrides
 import core/json
 import gleam/erlang/process
@@ -50,6 +51,7 @@ fn start(name: String) -> project_host.Handle {
   let assert Ok(handle) =
     project_host.start(
       project_host.Config(
+        unchecked: project_handover.HoldUnchecked,
         project: "p1",
         workspace: "/work/repo",
         router_session: "router-1",

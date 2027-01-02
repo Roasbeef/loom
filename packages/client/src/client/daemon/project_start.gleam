@@ -622,6 +622,12 @@ fn config_of(env: Env, project: catalogue.Project) -> project_host.Config {
       ..env.policy,
       sources: sources_of(env, project.workspace),
     ),
+    unchecked: case
+      project_handover.for_workspace(env.handovers, project.workspace)
+    {
+      Ok(handover) -> handover.unchecked
+      Error(Nil) -> project_handover.HoldUnchecked
+    },
     ports: fn() { ports_for(env, project) },
   )
 }

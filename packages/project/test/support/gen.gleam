@@ -346,6 +346,7 @@ pub fn event() -> Generator(Event) {
     qcheck.map2(ticket_id(), trigger_id(), event.InputDelivered),
     qcheck.map2(ticket_id(), check_result(), event.CheckFinished),
     qcheck.map3(ticket_id(), principal(), commit(), event.PersonPublished),
+    qcheck.map2(ticket_id(), commit(), event.PublishedUnchecked),
     qcheck.map2(ticket_id(), principal(), event.PersonStopped),
     qcheck.map2(ticket_id(), principal(), event.PersonClosed),
     qcheck.map2(ticket_id(), principal(), event.RetryRequested),

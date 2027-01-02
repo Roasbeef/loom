@@ -7,6 +7,7 @@
 import client/daemon/project_host
 import client/internal/ffi_os
 import client/peer_mail
+import client/project_handover
 import client/project_settings
 import core/json
 import gleam/erlang/process.{type Subject}
@@ -52,6 +53,7 @@ fn config(name: String, told: Subject(Told)) -> project_host.Config {
       )
     })
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",
