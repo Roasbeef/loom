@@ -97,6 +97,13 @@ pub fn overheard(id: String, thread: String) -> Trigger {
   trigger(id, thread, "pat", model.Person, Unaddressed, matched(), 0)
 }
 
+/// What a listed person said nearby, at a source that has it read. No rule
+/// matches it.
+pub fn read_along(id: String) -> Trigger {
+  let said = trigger(id, id, "pat", model.Person, Unaddressed, None, 0)
+  Trigger(..said, inputs: Inputs(..said.inputs, answers: model.Overheard))
+}
+
 /// Someone nobody listed, with no rule: never admitted.
 pub fn stranger(id: String, thread: String) -> Trigger {
   trigger(id, thread, "eve", model.Unlisted, Unaddressed, None, 0)

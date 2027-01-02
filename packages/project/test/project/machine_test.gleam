@@ -177,7 +177,7 @@ fn arrival() -> Generator(Event) {
       gen.one_of([None, world.matched(), world.matched()]),
       qcheck.bounded_int(0, 4),
     ),
-    gen.one_of(["github", "slack"]),
+    gen.one_of(["github", "slack", "room", "aside"]),
     fn(id, thread, actor, who, rule, source) {
       // Some of what the owner says is a post, which starts its own thread. The
       // rest is typed into a ticket's.
@@ -186,10 +186,13 @@ fn arrival() -> Generator(Event) {
         False -> thread
       }
 
-      // One source lets the router answer. It marks a stranger's message and an
-      // unaddressed one as well, which must change nothing.
+      // One source lets the router answer, and two have what is only overheard
+      // read, one of them with answers. Each marks a stranger's message and one of
+      // the wrong addressing as well, which must change nothing.
       let answers = case source {
         "slack" -> model.AnswersAllowed
+        "room" -> model.OverheardMayAnswer
+        "aside" -> model.Overheard
         _ -> model.AnswersWithheld
       }
 
@@ -903,9 +906,15 @@ fn check_report(
 // Whether a listed person or agent said it to the project over a source that
 // lets it be answered.
 fn may_ask(inputs: model.Inputs) -> Bool {
-  inputs.answers == model.AnswersAllowed
-  && inputs.addressing == model.Addressed
-  && { inputs.sender == model.Person || inputs.sender == model.ListedBot }
+  let said_to_it =
+    inputs.answers == model.AnswersAllowed
+    && inputs.addressing == model.Addressed
+    && { inputs.sender == model.Person || inputs.sender == model.ListedBot }
+  let chimed =
+    inputs.answers == model.OverheardMayAnswer
+    && inputs.addressing == model.Unaddressed
+    && inputs.sender == model.Person
+  said_to_it || chimed
 }
 
 // How many messages of agents that came to the trigger's thread since a person
@@ -1444,7 +1453,39 @@ fn check_state(sut: Sut) -> Result(Nil, statem.Violation) {
   use _ <- result.try(check_slots(current))
   use _ <- result.try(check_tickets(sut))
   use _ <- result.try(check_triggers(current))
+  use _ <- result.try(check_overheard(current))
   check_waiting(current)
+}
+
+fn is_inferred(stored: state.TriggerRecord) -> Bool {
+  case stored.admission {
+    gate.Admitted(model.Inferred, _, _) -> True
+    gate.Admitted(model.Explicit, _, _) | gate.NotAdmitted(_) -> False
+  }
+}
+
+// Nobody asked anything with an overheard message, so no person ever has to
+// look at one that the router said nothing about.
+fn check_overheard(current: State) -> Result(Nil, statem.Violation) {
+  let waits = fn(stored: state.TriggerRecord) {
+    let inputs = stored.trigger.inputs
+    let overheard =
+      is_inferred(stored)
+      && inputs.addressing == model.Unaddressed
+      && {
+        inputs.answers == model.Overheard
+        || inputs.answers == model.OverheardMayAnswer
+      }
+    case stored.fate {
+      state.Decided(state.Unrouted(state.NoDecision(_))) -> overheard
+      state.Decided(_) | state.Offered | state.Awaiting -> False
+    }
+  }
+  holds(
+    ok: !list.any(dict.values(current.triggers), waits),
+    tag: "overheard",
+    detail: "an overheard message was left for a person",
+  )
 }
 
 fn check_slots(current: State) -> Result(Nil, statem.Violation) {

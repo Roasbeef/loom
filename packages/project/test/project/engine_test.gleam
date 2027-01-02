@@ -27,7 +27,8 @@ import project/stage
 import project/state
 import project/work
 import support/world.{
-  accept, arrival, attach, automated, fresh, owner, run, step, ticket, ticket_of,
+  accept, arrival, attach, automated, fresh, owner, read_along, run, step,
+  ticket, ticket_of,
 }
 
 fn explicit_mandate() -> model.Mandate {
@@ -84,6 +85,18 @@ pub fn an_owner_message_is_offered_to_the_router_test() {
   let #(next, effects) = step(fresh(), arrival(owner("c1")))
   assert effects == [OfferCandidates([TriggerId("c1")])]
   assert next.router == state.RouterBusy
+}
+
+// It is offered with no rule to admit it as work, and a turn that says nothing
+// about it settles it: not offered again, and not left for a person.
+pub fn silence_about_an_overheard_message_settles_it_test() {
+  let #(offered, effects) = step(fresh(), arrival(read_along("h1")))
+  assert effects == [OfferCandidates([TriggerId("h1")])]
+
+  let #(next, effects) = step(offered, event.RouterTurnEnded)
+  assert effects == []
+  let assert Ok(stored) = state.record(next, TriggerId("h1"))
+  assert stored.fate == state.Decided(state.Ignored)
 }
 
 pub fn accepting_a_trigger_opens_a_ticket_and_starts_a_session_test() {
