@@ -17,6 +17,7 @@ import client/goalstate
 import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
+import client/project_handover
 import client/project_jev_judge
 import client/project_judge
 import client/project_judge_session as scratch
@@ -155,6 +156,7 @@ fn rig_at(
     )
   Rig(
     config: project_host.Config(
+      unchecked: project_handover.HoldUnchecked,
       project: "p1",
       workspace: "/work/repo",
       router_session: "router-1",

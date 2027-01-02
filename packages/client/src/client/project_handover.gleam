@@ -76,7 +76,20 @@ pub type Handover {
     server: String,
     /// The server's tool.
     tool: String,
+    /// What happens to a worker's commit when the project has no check.
+    unchecked: Unchecked,
   )
+}
+
+/// What a project with no check does with a commit, which nothing vouches for
+/// (protocol-change/174).
+pub type Unchecked {
+  /// It waits for a person to publish it.
+  HoldUnchecked
+
+  /// The host hands it to the server without a person. For a server that opens
+  /// a draft in a private repository and runs nothing of it.
+  PublishUnchecked
 }
 
 /// A ticket's vouched commit and what is said about it.
@@ -142,7 +155,7 @@ fn handover_from(
   use Nil <- result.try(
     list.try_each(dict.keys(fields), fn(key) {
       case key {
-        "workspace" | "server" | "tool" -> Ok(Nil)
+        "workspace" | "server" | "tool" | "unchecked" -> Ok(Nil)
         _ -> Error("unknown key `" <> key <> "` in " <> place)
       }
     }),
@@ -170,6 +183,13 @@ fn handover_from(
     _ -> Error(place <> ".server is required, the name of an [mcp] table")
   })
 
+  // Left out, a person publishes what nothing checked.
+  use unchecked <- result.try(case dict.get(fields, "unchecked") {
+    Error(Nil) | Ok(tom.String("hold")) -> Ok(HoldUnchecked)
+    Ok(tom.String("publish")) -> Ok(PublishUnchecked)
+    Ok(_) -> Error(place <> ".unchecked must be \"hold\" or \"publish\"")
+  })
+
   // The server's own name for the tool. Whether it has one is seen when it is asked.
   use tool <- result.map(case dict.get(fields, "tool") {
     Ok(tom.String(name)) if name != "" ->
@@ -180,7 +200,7 @@ fn handover_from(
     _ -> Error(place <> ".tool is required, the server's name for it")
   })
 
-  Handover(workspace:, server:, tool:)
+  Handover(workspace:, server:, tool:, unchecked:)
 }
 
 /// The table of one project, if it has one.

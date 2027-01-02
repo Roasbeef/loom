@@ -22,7 +22,8 @@ import simplifile
 import support/worktree_rig
 import tom
 
-const handover = Handover("/work/a", "forge", "open_change")
+const handover =
+  Handover("/work/a", "forge", "open_change", project_handover.HoldUnchecked)
 
 type Rig {
   Rig(work: Work, base: String, tree: String, scratch: String)
@@ -276,6 +277,13 @@ pub fn a_table_names_one_projects_tool_test() {
   assert project_handover.for_workspace(found, "/work/a") == Ok(handover)
   assert project_handover.for_workspace(found, "/work/b") == Error(Nil)
   assert parsed("") == Ok([])
+
+  // What nothing checked waits for a person unless the table says otherwise.
+  assert parsed(table <> "unchecked = \"hold\"\n") == Ok([handover])
+  assert parsed(table <> "unchecked = \"publish\"\n")
+    == Ok([
+      Handover(..handover, unchecked: project_handover.PublishUnchecked),
+    ])
 }
 
 pub fn a_table_that_cannot_work_is_refused_test() {
@@ -286,6 +294,7 @@ pub fn a_table_that_cannot_work_is_refused_test() {
     string.replace(table, "\"open_change\"", "\"\""),
     string.replace(table, "tool =", "tols ="),
     table <> "more = 1\n",
+    table <> "unchecked = \"later\"\n",
     "[project]\nhandover = 1\n",
   ])
   assert result.is_error(parsed(other)) as other

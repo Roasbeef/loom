@@ -9,6 +9,7 @@
 
 import client/daemon/project_host
 import client/internal/ffi_os
+import client/project_handover
 import client/project_overrides as overrides
 import client/project_settings
 import client/project_template
@@ -133,6 +134,7 @@ fn config(
       },
     )
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "p1",
     workspace: "/work/repo",
     router_session: "router-1",

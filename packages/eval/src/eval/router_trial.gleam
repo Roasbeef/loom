@@ -53,6 +53,7 @@ import client/goalstate
 import client/internal/ffi_os
 import client/jev as transport
 import client/peer_mail
+import client/project_handover
 import client/project_judge_session as scratch
 import client/project_place
 import client/project_records
@@ -626,6 +627,7 @@ fn config(path: String, set: Set) -> project_host.Config {
   }
 
   project_host.Config(
+    unchecked: project_handover.HoldUnchecked,
     project: "bench",
     workspace: router_files.workspace,
     router_session: "router",

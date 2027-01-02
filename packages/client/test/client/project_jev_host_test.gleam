@@ -16,6 +16,7 @@ import client/internal/ffi_os
 import client/jev as transport
 import client/jev_meter
 import client/peer_mail
+import client/project_handover
 import client/project_settings.{Agent, JevRouter}
 import core/json
 import gleam/erlang/process.{type Subject}
@@ -146,6 +147,7 @@ fn rig(
     )
   Rig(
     config: project_host.Config(
+      unchecked: project_handover.HoldUnchecked,
       project: "p1",
       workspace: "/work/repo",
       router_session: "router-1",
