@@ -600,6 +600,11 @@ and section 11 removes it.)
   carries, so slice 2 has to set one and measure it. Between briefs, code still
   updates the state from links and the harness's counts. A brief line whose
   facts' state has changed since it was written is marked "changed since".
+  **Correction (2026-12-21):** the running-session refresh is 15 minutes and
+  the least gap between briefs is 10 minutes (`session_insight/book.default_pace`).
+  An hour left an agent that runs for hours with an old brief, and a brief
+  costs about a third of a cent on a summarize model (the median of the first
+  38 briefs).
 - **One request at a time per session, and two per daemon.** Extraction comes
   before briefs. A failed request backs off. **Correction (2026-12-01, 135, section 9):** a rejected request (429 and other 4xx, or a local refusal) is charged nothing and retries after 1, 5, then 30 minutes; a server or connection failure after the request started is charged as spent and retries after 1 minute, 5 minutes, then every 6 hours; a terminal error shows a clear status and retries every 6 hours, at each session open and at once on "Try again"; the machine never stops for good (135, decision 3), and after a run of failures that has lasted seven full days and has failed on seven separate days it tries once a day. Recovery of an unsettled reservation runs whenever the machine starts, not only at session open.
 

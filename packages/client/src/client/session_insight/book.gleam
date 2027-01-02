@@ -86,15 +86,18 @@ pub type Pace {
 }
 
 /// The shipped pacing of the design (section 4.6): 60 seconds of quiet,
-/// 1,500 characters, 10 new facts and 60 minutes for a running session, 30
-/// minutes between briefs, and two requests for the daemon.
+/// 1,500 characters, 10 new facts and 15 minutes for a running session, 10
+/// minutes between briefs, and two requests for the daemon. The design
+/// first said 60 and 30 minutes, which left an agent that runs for hours
+/// with an hour-old brief; a brief costs about a third of a cent on a
+/// summarize model, so four an hour on a busy session cost a few cents.
 pub const default_pace =
   Pace(
     idle_ms: 60_000,
     short_part_chars: 1500,
     brief_facts: 10,
-    refresh_ms: 3_600_000,
-    brief_gap_ms: 1_800_000,
+    refresh_ms: 900_000,
+    brief_gap_ms: 600_000,
     daemon_limit: 2,
   )
 
